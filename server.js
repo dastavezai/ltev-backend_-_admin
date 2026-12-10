@@ -1508,14 +1508,27 @@ app.post('/api/vehicles/:id/unassign-rider', authenticateToken, async (req, res)
   const client = await pool.connect();
   try {
     const { id } = req.params;
+    const { end_time, unassign_date } = req.body || {};
+    const rawDate = end_time || unassign_date;
+    const parsedEnd = rawDate ? new Date(rawDate) : null;
+    const effectiveEndTime = parsedEnd && !isNaN(parsedEnd.getTime()) ? parsedEnd.toISOString() : null;
+
     await client.query('BEGIN');
 
     // 1. Complete any active / pending return rentals for this vehicle
-    await client.query(`
-      UPDATE rentals 
-      SET status = 'completed', end_time = COALESCE(end_time, CURRENT_TIMESTAMP)
-      WHERE vehicle_id = $1 AND status IN ('active', 'in_use', 'pending_return', 'pending_assignment')
-    `, [id]);
+    if (effectiveEndTime) {
+      await client.query(`
+        UPDATE rentals 
+        SET status = 'completed', end_time = $2
+        WHERE vehicle_id = $1 AND status IN ('active', 'in_use', 'pending_return', 'pending_assignment')
+      `, [id, effectiveEndTime]);
+    } else {
+      await client.query(`
+        UPDATE rentals 
+        SET status = 'completed', end_time = COALESCE(end_time, CURRENT_TIMESTAMP)
+        WHERE vehicle_id = $1 AND status IN ('active', 'in_use', 'pending_return', 'pending_assignment')
+      `, [id]);
+    }
 
     // 2. Set vehicle status to available
     const updateVehicle = await client.query(`

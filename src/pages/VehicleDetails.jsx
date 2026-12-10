@@ -32,6 +32,10 @@ export default function VehicleDetails() {
   const [editForm, setEditForm] = useState({
     model: '', type: '', status: '', location: '', chassis_number: ''
   });
+  const [unassignDate, setUnassignDate] = useState(() => {
+    const d = new Date(Date.now() - new Date().getTimezoneOffset() * 60000);
+    return d.toISOString().slice(0, 16);
+  });
 
   // Receipt Modal State
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
@@ -160,7 +164,8 @@ _Support: +91 78705 72429 | https://ltev.in_`;
   const handleUnassignRider = async () => {
     setUnassigning(true);
     try {
-      await axios.post(`/api/vehicles/${id}/unassign-rider`, {}, {
+      const payload = unassignDate ? { end_time: new Date(unassignDate).toISOString() } : {};
+      await axios.post(`/api/vehicles/${id}/unassign-rider`, payload, {
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
       setShowUnassignModal(false);
@@ -1030,11 +1035,37 @@ _Support: +91 78705 72429 | https://ltev.in_`;
               <UserMinus size={28} color="#dc2626" />
             </div>
             <h2 style={{ fontSize: '20px', fontWeight: '800', color: '#0f172a', marginBottom: '10px' }}>Remove Assigned Rider?</h2>
-            <p style={{ color: '#64748b', fontSize: '14px', lineHeight: '1.5', marginBottom: '24px' }}>
+            <p style={{ color: '#64748b', fontSize: '14px', lineHeight: '1.5', marginBottom: '16px' }}>
               Are you sure you want to unassign rider <strong>{vehicle.current_renter || 'the current rider'}</strong> from <strong>{vehicle.model} ({vehicle.id})</strong>?
               <br /><br />
               This will complete the active rental session and set the vehicle back to <strong>Available</strong> status for new bookings.
             </p>
+            <div style={{ textAlign: 'left', marginBottom: '20px', background: '#f8fafc', padding: '12px', borderRadius: '12px', border: '1px solid #e2e8f0' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                <label style={{ fontSize: '12px', fontWeight: '700', color: '#334155' }}>
+                  Unassign / Return Date & Time
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const d = new Date(Date.now() - new Date().getTimezoneOffset() * 60000);
+                    setUnassignDate(d.toISOString().slice(0, 16));
+                  }}
+                  style={{ background: 'none', border: 'none', color: '#0284c7', fontSize: '11px', fontWeight: '700', cursor: 'pointer', padding: 0 }}
+                >
+                  Reset to Now
+                </button>
+              </div>
+              <input
+                type="datetime-local"
+                value={unassignDate}
+                onChange={(e) => setUnassignDate(e.target.value)}
+                style={{ width: '100%', padding: '9px 10px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px', fontWeight: '600', color: '#0f172a', boxSizing: 'border-box', background: 'white' }}
+              />
+              <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>
+                You can select a previous date if the rider returned the vehicle earlier.
+              </div>
+            </div>
             <div style={{ display: 'flex', gap: '12px' }}>
               <button 
                 disabled={unassigning}
