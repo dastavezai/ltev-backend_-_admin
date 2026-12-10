@@ -3954,7 +3954,6 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                 <th style={{ padding: '12px 16px' }}>Rider / Phone</th>
                 <th style={{ padding: '12px 16px' }}>Assigned EV</th>
                 <th style={{ padding: '12px 16px' }}>Plan & Payment Value</th>
-                <th style={{ padding: '12px 16px' }}>Payment Day & Cycle</th>
                 <th style={{ padding: '12px 16px' }}>Status</th>
                 <th style={{ padding: '12px 16px' }}>Deposit Bal</th>
                 <th style={{ padding: '12px 16px', textAlign: 'right' }}>Actions</th>
@@ -4007,32 +4006,11 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                       <div style={{ fontWeight: '700', color: '#0f172a' }}>
                         ₹{rental.planRate.toLocaleString('en-IN')}{' '}
                         <span style={{ fontSize: '11px', fontWeight: '500', color: '#64748b' }}>
-                          / {rental.isMonthlyPlan ? 'Monthly' : (rental.dueDayFull || targetDayName)} (~₹{rental.dailyRate}/d)
+                          / {rental.isMonthlyPlan ? 'Mo' : 'Wk'}
                         </span>
                       </div>
                       <div style={{ fontSize: '11px', color: '#0369a1', fontWeight: '600', marginTop: '2px' }}>
-                        Paid Total: ₹{(rental.paidTotal || 0).toLocaleString('en-IN')}
-                      </div>
-                    </td>
-                    <td style={{ padding: '12px 16px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <span style={{ fontWeight: '700', color: '#0f172a' }}>
-                          {rental.dueDayShort ? `${rental.dueDayShort}, ` : ''}{formattedDueDate}
-                        </span>
-                        {!rental.isMonthlyPlan && weeklyPaymentDay !== 'rolling' && (
-                          rental.isCycleAligned ? (
-                            <span style={{ fontSize: '10px', fontWeight: '700', background: '#dcfce7', color: '#15803d', padding: '2px 6px', borderRadius: '4px' }}>
-                              ✓ {shortTargetDay} Cycle
-                            </span>
-                          ) : (
-                            <span style={{ fontSize: '10px', fontWeight: '700', background: '#fef3c7', color: '#b45309', padding: '2px 6px', borderRadius: '4px', border: '1px solid #fde68a' }}>
-                              Off-Cycle → {shortTargetDay}
-                            </span>
-                          )
-                        )}
-                      </div>
-                      <div style={{ fontSize: '11px', color: rental.isRentOverdue ? '#dc2626' : '#16a34a', marginTop: '2px' }}>
-                        {rental.isRentOverdue ? `${rental.rentDaysOverdue}d overdue` : `${rental.rentDaysRemaining}d left`} • Target: {targetDayName}
+                        Payment Day: {rental.dueDayShort || 'Not Set'}
                       </div>
                     </td>
                     <td style={{ padding: '12px 16px' }}>
@@ -4100,7 +4078,7 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
               })}
               {filteredRentals.length === 0 && (
                 <tr>
-                  <td colSpan={7} style={{ padding: '32px', textAlign: 'center', color: '#94a3b8' }}>
+                  <td colSpan={6} style={{ padding: '32px', textAlign: 'center', color: '#94a3b8' }}>
                     No rentals match the selected filter.
                   </td>
                 </tr>
@@ -4182,15 +4160,12 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                         </div>
                       </div>
                       <div>
-                        <div style={{ color: '#64748b', fontSize: '10.5px' }}>Plan & Paid Value</div>
+                        <div style={{ color: '#64748b', fontSize: '10.5px' }}>Plan & Payment Day</div>
                         <div style={{ fontWeight: '700', color: '#0f172a' }}>
-                          ₹{rental.planRate.toLocaleString('en-IN')}{' '}
-                          <span style={{ fontSize: '10.5px', fontWeight: '500', color: '#64748b' }}>
-                            / {rental.isMonthlyPlan ? 'Monthly' : (rental.dueDayFull || targetDayName)} (~₹{rental.dailyRate}/d)
-                          </span>
+                          ₹{rental.planRate.toLocaleString('en-IN')}/{rental.isMonthlyPlan ? 'mo' : 'wk'}
                         </div>
                         <div style={{ fontSize: '10.5px', color: '#0369a1', fontWeight: '600' }}>
-                          Paid: ₹{(rental.paidTotal || 0).toLocaleString('en-IN')} • Dep: ₹{depositBal.toLocaleString('en-IN')}
+                          Payment Day: {rental.dueDayShort || 'Not Set'} • Dep: ₹{depositBal.toLocaleString('en-IN')}
                         </div>
                       </div>
                     </div>
