@@ -4007,7 +4007,7 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                       <div style={{ fontWeight: '700', color: '#0f172a' }}>
                         ₹{rental.planRate.toLocaleString('en-IN')}{' '}
                         <span style={{ fontSize: '11px', fontWeight: '500', color: '#64748b' }}>
-                          / {rental.isMonthlyPlan ? 'Mo' : 'Wk'} (~₹{rental.dailyRate}/d)
+                          / {rental.isMonthlyPlan ? 'Monthly' : (rental.dueDayFull || targetDayName)} (~₹{rental.dailyRate}/d)
                         </span>
                       </div>
                       <div style={{ fontSize: '11px', color: '#0369a1', fontWeight: '600', marginTop: '2px' }}>
@@ -4184,7 +4184,10 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                       <div>
                         <div style={{ color: '#64748b', fontSize: '10.5px' }}>Plan & Paid Value</div>
                         <div style={{ fontWeight: '700', color: '#0f172a' }}>
-                          ₹{rental.planRate.toLocaleString('en-IN')}/{rental.isMonthlyPlan ? 'mo' : 'wk'} (~₹{rental.dailyRate}/d)
+                          ₹{rental.planRate.toLocaleString('en-IN')}{' '}
+                          <span style={{ fontSize: '10.5px', fontWeight: '500', color: '#64748b' }}>
+                            / {rental.isMonthlyPlan ? 'Monthly' : (rental.dueDayFull || targetDayName)} (~₹{rental.dailyRate}/d)
+                          </span>
                         </div>
                         <div style={{ fontSize: '10.5px', color: '#0369a1', fontWeight: '600' }}>
                           Paid: ₹{(rental.paidTotal || 0).toLocaleString('en-IN')} • Dep: ₹{depositBal.toLocaleString('en-IN')}
