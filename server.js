@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import crypto from 'crypto';
 import { Pool } from 'pg';
 import dotenv from 'dotenv';
 import jwt from 'jsonwebtoken';
@@ -9,6 +10,7 @@ import fs from 'fs';
 import multer from 'multer';
 import axios from 'axios';
 import { uploadToR2 } from './r2Service.js';
+import { normalizeWeeklyPaymentDay, computeCycleNextDueDate } from './src/utils/billingCycle.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -117,6 +119,18 @@ const pool = new Pool({
 });
 
 // Auto-initialize required database tables and columns on startup
+async function getWeeklyPaymentDay(db = pool) {
+  try {
+    const res = await db.query("SELECT value FROM system_settings WHERE key = 'weekly_payment_day'");
+    if (res.rows.length > 0 && res.rows[0].value) {
+      return normalizeWeeklyPaymentDay(res.rows[0].value);
+    }
+  } catch (e) {
+    // Fallback to default
+  }
+  return 'tuesday';
+}
+
 async function initDatabase() {
   try {
     await pool.query(`
@@ -128,6 +142,11 @@ async function initDatabase() {
     await pool.query(`
       INSERT INTO system_settings (key, value)
       VALUES ('min_security_deposit', '2000')
+      ON CONFLICT (key) DO NOTHING
+    `);
+    await pool.query(`
+      INSERT INTO system_settings (key, value)
+      VALUES ('weekly_payment_day', 'tuesday')
       ON CONFLICT (key) DO NOTHING
     `);
     const defaultUpiId = (process.env.UPI_ID || '9113750231@oksbi').trim();
@@ -154,7 +173,7 @@ async function initDatabase() {
     await pool.query(`ALTER TABLE rentals ADD COLUMN IF NOT EXISTS last_payment_date TIMESTAMP`);
     await pool.query(`ALTER TABLE wallet_approvals ADD COLUMN IF NOT EXISTS proof_image TEXT`);
     await pool.query(`CREATE SEQUENCE IF NOT EXISTS account_approvals_seq;`);
-    await pool.query(`ALTER TABLE account_approvals ALTER COLUMN id SET DEFAULT ('AAP-' || nextval('account_approvals_seq'));`).catch(() => {});
+    await pool.query(`ALTER TABLE account_approvals ALTER COLUMN id SET DEFAULT ('AAP-' || nextval('account_approvals_seq'));`).catch(() => { });
     await pool.query(`
       CREATE TABLE IF NOT EXISTS security_deposit_transactions (
         id SERIAL PRIMARY KEY,
@@ -419,8 +438,8 @@ const authenticateToken = (req, res, next) => {
 // Admin Login Route
 app.post('/api/login', (req, res) => {
   const { username, password } = req.body;
-  const isAdmin = (username === process.env.ADMIN_USERNAME || username === 'admin') && 
-                  (password === process.env.ADMIN_PASSWORD || password === 'admin123');
+  const isAdmin = (username === process.env.ADMIN_USERNAME || username === 'admin') &&
+    (password === process.env.ADMIN_PASSWORD || password === 'admin123');
   const isManager = (username === 'manager' && password === 'manager123');
 
   if (isAdmin || isManager) {
@@ -495,7 +514,7 @@ app.post('/api/auth/send-otp', async (req, res) => {
   try {
     const { phone } = req.body;
     if (!phone) return res.status(400).json({ error: 'Phone number is required' });
-    
+
     const cleanPhone = phone.replace(/\D/g, '').slice(-10);
     if (cleanPhone.length !== 10) {
       return res.status(400).json({ error: 'Please enter a valid 10-digit mobile number' });
@@ -510,8 +529,8 @@ app.post('/api/auth/send-otp', async (req, res) => {
       `, [cleanPhone, testOtp]);
 
       console.log(`[TEST ACCOUNT OTP] Phone: ${cleanPhone} | Static OTP: ${testOtp}`);
-      return res.json({ 
-        success: true, 
+      return res.json({
+        success: true,
         message: 'OTP sent successfully (Test Account)',
         provider: 'TestAccount',
         phone: cleanPhone,
@@ -533,8 +552,8 @@ app.post('/api/auth/send-otp', async (req, res) => {
     // Send via SMSIndiaHub Gateway
     const smsResult = await sendSmsIndiaHubOtp(cleanPhone, otpCode);
 
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: 'OTP sent successfully to your mobile number',
       provider: 'SMSIndiaHub',
       phone: cleanPhone,
@@ -579,7 +598,7 @@ app.post('/api/auth/verify-register', async (req, res) => {
     if (!isValid) {
       return res.status(400).json({ error: 'Invalid or expired OTP. Please request a new one.' });
     }
-    
+
     // Check if user exists
     const existing = await pool.query('SELECT id, name, phone, email, role, status, kyc_status, security_deposit_balance FROM users WHERE phone = $1', [cleanPhone]);
     if (existing.rows.length > 0) {
@@ -595,10 +614,10 @@ app.post('/api/auth/verify-register', async (req, res) => {
       "INSERT INTO users (name, phone, role, status, kyc_status) VALUES ($1, $2, 'driver', 'pending', 'pending') RETURNING id, name, phone, role, status, kyc_status",
       [name || 'Driver', cleanPhone]
     );
-    
+
     const user = result.rows[0];
     const token = jwt.sign({ id: user.id, role: user.role }, process.env.JWT_SECRET || 'fallback_secret_key_123');
-    
+
     res.json({ token, user });
   } catch (err) {
     console.error('Verify register error:', err);
@@ -639,7 +658,7 @@ app.post('/api/auth/verify-login', async (req, res) => {
     if (!isValid) {
       return res.status(400).json({ error: 'Invalid or expired OTP. Please request a new one.' });
     }
-    
+
     let result = await pool.query('SELECT id, name, phone, email, role, status, kyc_status, security_deposit_balance FROM users WHERE phone = $1', [cleanPhone]);
     if (result.rows.length === 0) {
       if (cleanPhone === '9876543210') {
@@ -656,7 +675,7 @@ app.post('/api/auth/verify-login', async (req, res) => {
 
     const user = result.rows[0];
     const token = jwt.sign({ id: user.id, role: user.role }, process.env.JWT_SECRET || 'fallback_secret_key_123');
-    
+
     res.json({ token, user });
   } catch (err) {
     console.error('Verify login error:', err);
@@ -672,7 +691,7 @@ app.post('/api/kyc/upload', authenticateToken, upload.any(), async (req, res) =>
     let aadhar_back_url = null;
     let pan_image_url = null;
     let selfie_image_url = null;
-    
+
     // upload.any() returns an array: req.files = [{ fieldname: 'aadhar_front', ... }, ...]
     const getFile = (fieldname) => req.files && req.files.find(f => f.fieldname === fieldname);
 
@@ -682,21 +701,21 @@ app.post('/api/kyc/upload', authenticateToken, upload.any(), async (req, res) =>
     } else {
       aadhar_front_url = req.body.aadhar_front;
     }
-    
+
     const aadharBackFile = getFile('aadhar_back');
     if (aadharBackFile) {
       aadhar_back_url = await uploadToR2(aadharBackFile, aadharBackFile.filename, 'kyc');
     } else {
       aadhar_back_url = req.body.aadhar_back;
     }
-    
+
     const panImageFile = getFile('pan_image');
     if (panImageFile) {
       pan_image_url = await uploadToR2(panImageFile, panImageFile.filename, 'kyc');
     } else {
       pan_image_url = req.body.pan_image;
     }
-    
+
     const selfieImageFile = getFile('selfie_image');
     if (selfieImageFile) {
       selfie_image_url = await uploadToR2(selfieImageFile, selfieImageFile.filename, 'kyc');
@@ -749,9 +768,9 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
       LEFT JOIN wallets w ON w.user_id = u.id
       WHERE u.id = $1
     `, [userId]);
-    
+
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
-    
+
     res.json(result.rows[0]);
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -819,7 +838,7 @@ app.get('/api/vehicles', authenticateToken, async (req, res) => {
 app.post('/api/vehicles', authenticateToken, async (req, res) => {
   try {
     let { model, type, status, location, chassis_number, registration_number, id } = req.body;
-    
+
     model = (model || '').trim();
     registration_number = (registration_number || model).trim();
     chassis_number = (chassis_number || registration_number || model).trim();
@@ -843,7 +862,7 @@ app.post('/api/vehicles', authenticateToken, async (req, res) => {
       INSERT INTO vehicles (id, model, type, status, location, chassis_number, registration_number) 
       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *
     `, [vehicleId, model, type, status, location, chassis_number, registration_number]);
-    
+
     res.json({ success: true, vehicle: result.rows[0] });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -854,7 +873,7 @@ app.post('/api/vehicles', authenticateToken, async (req, res) => {
 app.get('/api/vehicles/:id', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
-    
+
     // 1. Get base vehicle info with single active rental
     const vehicleRes = await pool.query(`
       SELECT 
@@ -894,7 +913,7 @@ app.get('/api/vehicles/:id', authenticateToken, async (req, res) => {
     if (vehicleRes.rows.length === 0) {
       return res.status(404).json({ message: 'Vehicle not found' });
     }
-    
+
     const vehicle = vehicleRes.rows[0];
 
     // 2. Get Rental History for this vehicle
@@ -959,7 +978,7 @@ async function deductPartsStockFromInventory(client, partsReplacedStr) {
     }
 
     // Find match in catalog by exact or case-insensitive match
-    const matchedPart = catalogList.find(p => 
+    const matchedPart = catalogList.find(p =>
       p.name.trim().toLowerCase() === cleanName.toLowerCase() ||
       cleanName.toLowerCase().includes(p.name.trim().toLowerCase())
     );
@@ -1005,7 +1024,7 @@ async function restorePartsStockToInventory(client, partsReplacedStr) {
       cleanName = qtyMatch[2].trim();
     }
 
-    const matchedPart = catalogList.find(p => 
+    const matchedPart = catalogList.find(p =>
       p.name.trim().toLowerCase() === cleanName.toLowerCase() ||
       cleanName.toLowerCase().includes(p.name.trim().toLowerCase())
     );
@@ -1125,8 +1144,8 @@ app.post('/api/maintenance', authenticateToken, async (req, res) => {
     const finalPaymentMode = req.body.payment_mode || (finalPaymentStatus === 'paid' ? 'cash' : null);
     const finalPaidAt = finalPaymentStatus === 'paid' ? (req.body.paid_at ? new Date(req.body.paid_at) : new Date()) : null;
     const finalPaymentRemarks = req.body.payment_remarks || null;
-    const finalIssueDesc = (issue_description && String(issue_description).trim()) 
-      ? String(issue_description).trim() 
+    const finalIssueDesc = (issue_description && String(issue_description).trim())
+      ? String(issue_description).trim()
       : (service_type || 'General Workshop Service');
 
     const result = await client.query(`
@@ -1172,18 +1191,18 @@ app.post('/api/maintenance', authenticateToken, async (req, res) => {
     }
 
     await client.query('COMMIT');
-    res.json({ 
-      success: true, 
-      log: result.rows[0], 
+    res.json({
+      success: true,
+      log: result.rows[0],
       deducted_parts: deductedParts,
-      message: 'Service record logged successfully! Inventory updated.' 
+      message: 'Service record logged successfully! Inventory updated.'
     });
   } catch (err) {
-    try { await client.query('ROLLBACK'); } catch (_) {}
+    try { await client.query('ROLLBACK'); } catch (_) { }
     console.error('Error creating maintenance log:', err);
     res.status(500).json({ error: err.message });
   } finally {
-    try { client.release(); } catch (_) {}
+    try { client.release(); } catch (_) { }
   }
 });
 
@@ -1244,7 +1263,7 @@ app.put('/api/maintenance/:id', authenticateToken, async (req, res) => {
           VALUES ($1, $2, 'scooter', 'available', 'Khajpura Stand', $1)
           ON CONFLICT (id) DO NOTHING
         `, [String(resolvedVehicleIdPut), `Manual / ${resolvedVehicleIdPut}`]);
-      } catch (_) {}
+      } catch (_) { }
     }
 
     await client.query('BEGIN');
@@ -1253,8 +1272,8 @@ app.put('/api/maintenance/:id', authenticateToken, async (req, res) => {
     const finalDate = date_reported ? new Date(date_reported) : existing.date_reported;
     const finalCost = cost !== undefined && cost !== '' ? parseFloat(cost) : parseFloat(existing.cost || 0);
     const finalServiceType = service_type !== undefined ? service_type : (existing.service_type || 'General Service');
-    const finalIssueDesc = (issue_description !== undefined && issue_description !== null && String(issue_description).trim()) 
-      ? String(issue_description).trim() 
+    const finalIssueDesc = (issue_description !== undefined && issue_description !== null && String(issue_description).trim())
+      ? String(issue_description).trim()
       : (existing.issue_description || finalServiceType || 'General Workshop Service');
     const finalPartsReplaced = parts_replaced !== undefined ? parts_replaced : existing.parts_replaced;
     const finalStatus = status !== undefined ? status : existing.status;
@@ -1471,8 +1490,8 @@ app.post('/api/maintenance/:id/deduct-deposit', authenticateToken, async (req, r
     await client.query("UPDATE maintenance_logs SET payment_status = 'deducted_from_deposit' WHERE id = $1", [id]);
 
     await client.query('COMMIT');
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: `₹${cost} deducted from ${userRes.rows[0]?.name}'s security deposit successfully! (New Balance: ₹${newBal})`,
       new_balance: newBal
     });
@@ -1512,8 +1531,8 @@ app.post('/api/vehicles/:id/unassign-rider', authenticateToken, async (req, res)
     }
 
     await client.query('COMMIT');
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: 'Assigned rider removed successfully and vehicle set to available.',
       vehicle: updateVehicle.rows[0]
     });
@@ -1530,7 +1549,7 @@ app.put('/api/vehicles/:id', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
     const { model, type, status, location, chassis_number } = req.body;
-    
+
     // Note: registration_number (id) cannot be changed
     const result = await pool.query(`
       UPDATE vehicles 
@@ -1541,7 +1560,7 @@ app.put('/api/vehicles/:id', authenticateToken, async (req, res) => {
           chassis_number = COALESCE($5, chassis_number)
       WHERE id = $6 RETURNING *
     `, [model, type, status, location, chassis_number, id]);
-    
+
     if (result.rows.length === 0) return res.status(404).json({ error: 'Vehicle not found' });
     res.json({ success: true, vehicle: result.rows[0] });
   } catch (err) {
@@ -1555,18 +1574,18 @@ app.delete('/api/vehicles/:id', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
     await client.query('BEGIN');
-    
+
     // 1. Delete associated maintenance logs
     await client.query('DELETE FROM maintenance_logs WHERE vehicle_id = $1', [id]);
-    
+
     // 2. Delete associated rentals
     await client.query('DELETE FROM rentals WHERE vehicle_id = $1', [id]);
-    
+
     // 3. Delete the vehicle
     const result = await client.query('DELETE FROM vehicles WHERE id = $1 RETURNING *', [id]);
-    
+
     await client.query('COMMIT');
-    
+
     if (result.rows.length === 0) return res.status(404).json({ error: 'Vehicle not found' });
     res.json({ success: true, message: 'Vehicle deleted successfully' });
   } catch (err) {
@@ -1688,8 +1707,8 @@ app.get('/api/users', authenticateToken, async (req, res) => {
         total_due: totalDue,
         has_due: totalDue > 0,
         last_payment_date: r.last_payment_date,
-        assigned_vehicle: r.vehicle_id 
-          ? `${r.vehicle_model || 'LT.ev'} (${r.vehicle_reg || r.vehicle_id})` 
+        assigned_vehicle: r.vehicle_id
+          ? `${r.vehicle_model || 'LT.ev'} (${r.vehicle_reg || r.vehicle_id})`
           : (r.last_used_vehicle_id ? `${r.last_used_vehicle_model || 'LT.ev'} (${r.last_used_vehicle_reg || r.last_used_vehicle_id}) [Past]` : null),
         assigned_vehicle_id: r.vehicle_id || r.last_used_vehicle_id || null,
         last_used_vehicle_id: r.last_used_vehicle_id || null,
@@ -1809,17 +1828,17 @@ app.post('/api/users', authenticateToken, async (req, res) => {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
-    
+
     const result = await client.query(
       "INSERT INTO users (name, email, phone, role, status) VALUES ($1, $2, $3, $4, $5) RETURNING id",
       [name.trim(), userEmail, cleanPhone, role || 'rider', status || 'active']
     );
-    
+
     const newUserId = result.rows[0].id;
-    
+
     // Create an empty wallet for the user automatically
     await client.query("INSERT INTO wallets (user_id, balance) VALUES ($1, 0)", [newUserId]);
-    
+
     await client.query('COMMIT');
     res.json({ success: true, id: newUserId });
   } catch (err) {
@@ -1850,12 +1869,12 @@ app.put('/api/users/:id', authenticateToken, async (req, res) => {
     const { name, email, phone, role, status, kyc_status } = req.body;
     const userEmail = email && typeof email === 'string' && email.trim() ? email.trim() : null;
     const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(-10) : '';
-    
+
     const result = await pool.query(
       "UPDATE users SET name = $1, email = $2, phone = $3, role = $4, status = $5, kyc_status = $6 WHERE id = $7 RETURNING *",
       [name ? name.trim() : name, userEmail, cleanPhone || phone, role, status, kyc_status, id]
     );
-    
+
     if (result.rows.length === 0) return res.status(404).json({ error: 'User not found' });
     res.json({ success: true, user: result.rows[0] });
   } catch (err) {
@@ -1873,7 +1892,7 @@ app.patch('/api/users/:id/status', authenticateToken, async (req, res) => {
       id = parseInt(id, 10);
     }
     const { status } = req.body;
-    
+
     if (!['active', 'suspended', 'pending'].includes(status)) {
       return res.status(400).json({ error: 'Invalid status' });
     }
@@ -2055,7 +2074,7 @@ app.get('/api/riders/:id/details', authenticateToken, async (req, res) => {
     `, [id]);
     cfAdminRes.rows.forEach(c => {
       const orderId = c.order_id || '';
-      const alreadyInTxns = walletTransactions.some(t => 
+      const alreadyInTxns = walletTransactions.some(t =>
         (t.description && t.description.includes(orderId)) || (t.id && t.id.includes(orderId))
       );
       if (!alreadyInTxns) {
@@ -2570,7 +2589,7 @@ app.get('/api/dues/riders', authenticateToken, async (req, res) => {
 
     if (search && search.trim()) {
       const q = search.trim().toLowerCase();
-      formatted = formatted.filter(r => 
+      formatted = formatted.filter(r =>
         (r.name || '').toLowerCase().includes(q) ||
         (r.phone || '').includes(q) ||
         (r.email || '').toLowerCase().includes(q) ||
@@ -2626,11 +2645,11 @@ app.get('/api/dues/records', authenticateToken, async (req, res) => {
 app.post('/api/dues/collect', authenticateToken, async (req, res) => {
   const client = await pool.connect();
   try {
-    const { 
-      user_id, 
-      amount, 
-      payment_mode = 'cash', 
-      utr = '', 
+    const {
+      user_id,
+      amount,
+      payment_mode = 'cash',
+      utr = '',
       remarks = '',
       target_type = 'all' // 'all' | 'cycle_due' | 'deposit_deficit' | 'extra_dues'
     } = req.body;
@@ -2683,10 +2702,16 @@ app.post('/api/dues/collect', authenticateToken, async (req, res) => {
         if (planPrice > 0 && remaining >= planPrice) {
           const cyclesToAdvance = Math.floor(remaining / planPrice);
           const planType = (rental.plan_type || '').toLowerCase();
-          const daysToAdd = (planType.includes('daily') ? 1 : planType.includes('monthly') ? 30 : 7) * cyclesToAdvance;
+          const weeklyPaymentDay = await getWeeklyPaymentDay(client);
 
           const baseDate = rental.next_payment_date ? new Date(rental.next_payment_date) : new Date();
-          const newNextDue = new Date(Math.max(Date.now(), baseDate.getTime()) + daysToAdd * 86400000);
+          const effectiveBase = new Date(Math.max(Date.now(), baseDate.getTime()));
+          const newNextDue = computeCycleNextDueDate({
+            baseDate: effectiveBase,
+            planType,
+            weeklyPaymentDay,
+            cyclesCount: cyclesToAdvance
+          });
 
           await client.query(`
             UPDATE rentals
@@ -2836,17 +2861,17 @@ app.post('/api/security-deposits/deduct', authenticateToken, async (req, res) =>
     } else if (!isNaN(parseInt(cleanUserId, 10))) {
       cleanUserId = parseInt(cleanUserId, 10);
     }
-    
+
     if (!cleanUserId || !amount || isNaN(amount) || amount <= 0) {
       return res.status(400).json({ error: 'Valid user ID and amount are required.' });
     }
 
     await client.query('BEGIN');
-    
+
     const userRes = await client.query('SELECT security_deposit_balance FROM users WHERE id = $1', [cleanUserId]);
     if (userRes.rows.length === 0) throw new Error('User not found');
     const balance = parseFloat(userRes.rows[0].security_deposit_balance || 0);
-    
+
     if (balance < amount) {
       throw new Error(`Insufficient security deposit balance. Maximum deductible is ₹${balance}`);
     }
@@ -2854,7 +2879,7 @@ app.post('/api/security-deposits/deduct', authenticateToken, async (req, res) =>
     const newBal = balance - parseFloat(amount);
     const isPaid = newBal >= 2000;
     await client.query('UPDATE users SET security_deposit_balance = $1, security_deposit_paid = $2 WHERE id = $3', [newBal, isPaid, cleanUserId]);
-    
+
     const deductionRemarks = remarks ? `Security Deposit Deduction: ${remarks}` : 'Security Deposit Deduction by Admin';
 
     await client.query(`
@@ -2876,7 +2901,7 @@ app.post('/api/security-deposits/deduct', authenticateToken, async (req, res) =>
       INSERT INTO wallet_transactions (id, wallet_id, type, amount, description, status, timestamp)
       VALUES ($1, $2, 'debit', $3, $4, 'success', CURRENT_TIMESTAMP)
     `, [`TXN-DED-${Date.now()}`, walletId, amount, deductionRemarks]);
-    
+
     await client.query('COMMIT');
     res.json({ success: true, message: 'Deduction successful and recorded in user transactions.' });
   } catch (err) {
@@ -2897,13 +2922,13 @@ app.post('/api/security-deposits/add', authenticateToken, async (req, res) => {
     } else if (!isNaN(parseInt(cleanUserId, 10))) {
       cleanUserId = parseInt(cleanUserId, 10);
     }
-    
+
     if (!cleanUserId || !amount || isNaN(amount) || amount <= 0) {
       return res.status(400).json({ error: 'Valid user ID and amount are required.' });
     }
 
     await client.query('BEGIN');
-    
+
     const userRes = await client.query('SELECT security_deposit_balance FROM users WHERE id = $1', [cleanUserId]);
     if (userRes.rows.length === 0) throw new Error('User not found');
     const balance = parseFloat(userRes.rows[0].security_deposit_balance || 0);
@@ -2911,7 +2936,7 @@ app.post('/api/security-deposits/add', authenticateToken, async (req, res) => {
     const isPaid = newBal >= 2000;
 
     await client.query('UPDATE users SET security_deposit_balance = $1, security_deposit_paid = $2 WHERE id = $3', [newBal, isPaid, cleanUserId]);
-    
+
     const addRemarks = remarks ? `Security Deposit Added: ${remarks}` : 'Security Deposit Added by Admin';
 
     await client.query(`
@@ -2933,7 +2958,7 @@ app.post('/api/security-deposits/add', authenticateToken, async (req, res) => {
       INSERT INTO wallet_transactions (id, wallet_id, type, amount, description, status, timestamp)
       VALUES ($1, $2, 'credit', $3, $4, 'success', CURRENT_TIMESTAMP)
     `, [`TXN-DEP-${Date.now()}`, walletId, amount, addRemarks]);
-    
+
     await client.query('COMMIT');
     res.json({ success: true, message: 'Deposit addition successful and recorded in user transactions.' });
   } catch (err) {
@@ -3478,7 +3503,7 @@ app.post('/api/transactions/cash', authenticateToken, async (req, res) => {
   const client = await pool.connect();
   try {
     const { user_id, amount, reference } = req.body;
-    
+
     // Ensure amount is valid
     if (!user_id || !amount || isNaN(amount) || amount <= 0) {
       client.release();
@@ -3486,31 +3511,31 @@ app.post('/api/transactions/cash', authenticateToken, async (req, res) => {
     }
 
     await client.query('BEGIN');
-    
+
     // Get wallet for user
     const walletRes = await client.query('SELECT id FROM wallets WHERE user_id = $1', [user_id]);
-    
+
     if (walletRes.rows.length === 0) {
       // Create wallet if it doesn't exist
       const newWallet = await client.query('INSERT INTO wallets (user_id, balance) VALUES ($1, $2) RETURNING id', [user_id, amount]);
       const newWalletId = newWallet.rows[0].id;
-      
+
       await client.query(`
         INSERT INTO wallet_transactions (id, wallet_id, type, amount, description, reference_id, status) 
         VALUES ($1, $2, 'credit', $3, 'Cash Payment at Office', $4, 'success')
       `, [`TXN-CASH-${Date.now()}`, newWalletId, amount, reference || 'N/A']);
     } else {
       const walletId = walletRes.rows[0].id;
-      
+
       // Update existing wallet
       await client.query('UPDATE wallets SET balance = balance + $1, last_updated = CURRENT_TIMESTAMP WHERE id = $2', [amount, walletId]);
-      
+
       await client.query(`
         INSERT INTO wallet_transactions (id, wallet_id, type, amount, description, reference_id, status) 
         VALUES ($1, $2, 'credit', $3, 'Cash Payment at Office', $4, 'success')
       `, [`TXN-CASH-${Date.now()}`, walletId, amount, reference || 'N/A']);
     }
-    
+
     await client.query('COMMIT');
     res.json({ success: true, message: 'Cash payment processed successfully.' });
   } catch (err) {
@@ -3621,7 +3646,7 @@ app.post('/api/plans/purchase', authenticateToken, async (req, res) => {
     const depositAmt = parseFloat(deposit_to_pay !== undefined ? deposit_to_pay : (deposit_paid || 0));
 
     await client.query('BEGIN');
-    
+
     // Get plan details
     const planRes = await client.query('SELECT * FROM plans WHERE id = $1', [plan_id]);
     if (planRes.rows.length === 0) {
@@ -3631,13 +3656,13 @@ app.post('/api/plans/purchase', authenticateToken, async (req, res) => {
     const plan = planRes.rows[0];
     const planPrice = parseFloat(plan.price || 0);
     const rentalId = `RNT-${Date.now().toString().slice(-6)}`;
-    
+
     // Insert pending rental
     await client.query(
       'INSERT INTO rentals (id, user_id, plan_id, total_cost, status) VALUES ($1, $2, $3, $4, $5)',
       [rentalId, user_id, plan_id, plan.price, 'pending_assignment']
     );
-    
+
     // 1. Update security deposit if any was paid during checkout
     if (depositAmt > 0) {
       const configRes = await client.query("SELECT value FROM system_settings WHERE key = 'min_security_deposit'");
@@ -3649,7 +3674,7 @@ app.post('/api/plans/purchase', authenticateToken, async (req, res) => {
       const isPaid = newBal >= minDeposit;
 
       await client.query('UPDATE users SET security_deposit_balance = $1, security_deposit_paid = $2 WHERE id = $3', [newBal, isPaid, user_id]);
-      
+
       await client.query(`
         INSERT INTO security_deposit_transactions (user_id, amount, type, remarks, date)
         VALUES ($1, $2, 'deposit', $3, CURRENT_TIMESTAMP)
@@ -3906,7 +3931,13 @@ async function autoDeductRentalDueFromWallet(userId) {
       if (cyclesToPay > 0) {
         const amountToDeduct = cyclesToPay * price;
         const newBalance = currentBalance - amountToDeduct;
-        const newNextDue = new Date(nextDue.getTime() + (cyclesToPay * cycleMs));
+        const weeklyPaymentDay = await getWeeklyPaymentDay(client);
+        const newNextDue = computeCycleNextDueDate({
+          baseDate: nextDue,
+          planType,
+          weeklyPaymentDay,
+          cyclesCount: cyclesToPay
+        });
 
         // Deduct from wallet
         await client.query('UPDATE wallets SET balance = $1, last_updated = CURRENT_TIMESTAMP WHERE id = $2', [newBalance, wallet.id]);
@@ -3968,7 +3999,7 @@ app.get('/api/rentals/active', authenticateToken, async (req, res) => {
       WHERE r.user_id = $1 AND r.status = 'active'
       ORDER BY r.start_time DESC LIMIT 1
     `, [req.user.id]);
-    
+
     if (result.rows.length > 0) {
       const rental = result.rows[0];
       let next_payment_date = null;
@@ -4091,10 +4122,10 @@ app.post('/api/rentals/start', authenticateToken, async (req, res) => {
     await client.query('UPDATE vehicles SET status = $1 WHERE id = $2', ['in_use', vehicle_id]);
 
     await client.query('COMMIT');
-    
+
     // Fetch full vehicle info to return to mobile
     const assignedVehicle = await pool.query('SELECT * FROM vehicles WHERE id = $1', [vehicle_id]);
-    
+
     res.json({ success: true, rental: result.rows[0], vehicle: assignedVehicle.rows[0] });
   } catch (err) {
     await client.query('ROLLBACK');
@@ -4378,7 +4409,7 @@ app.post('/api/bookings/create', authenticateToken, async (req, res) => {
       user_id, user_name, name, user_phone, phone, email, kyc_status,
       vehicle_id, plan_id, booking_type, pre_booking_date,
       payment_mode, payment_status, collected_amount, remarks,
-      deposit_amount, cycle_amount
+      deposit_amount, cycle_amount, security_deposit
     } = req.body;
 
     const riderName = (user_name || name || '').trim();
@@ -4461,14 +4492,21 @@ app.post('/api/bookings/create', authenticateToken, async (req, res) => {
     const status = isPreBooking ? 'pre_booking' : (vehicle_id ? 'active' : 'pending_assignment');
     const start_time = isPreBooking ? null : (pre_booking_date ? new Date(pre_booking_date).toISOString() : new Date().toISOString());
     const pDate = isPreBooking && pre_booking_date ? new Date(pre_booking_date).toISOString() : (pre_booking_date ? new Date(pre_booking_date).toISOString() : new Date().toISOString());
-    const nextPayDate = status === 'active' ? new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() : null;
 
     // Distribute payment between Security Deposit (refundable) and Cycle Pass (rent)
     const advAmt = parseFloat(collected_amount || 0);
-    const planRes = await client.query('SELECT price, security_deposit FROM plans WHERE id = $1', [resolvedPlanId]);
+    const planRes = await client.query('SELECT price, security_deposit, type FROM plans WHERE id = $1', [resolvedPlanId]);
     const planPrice = planRes.rows.length > 0 ? parseFloat(planRes.rows[0].price || 0) : 1600;
     const planDeposit = planRes.rows.length > 0 ? parseFloat(planRes.rows[0].security_deposit || 0) : 3500;
-    const packageRate = (planPrice + planDeposit) || 5100;
+    const effectivePlanDeposit = (security_deposit !== undefined && security_deposit !== null && security_deposit !== '' && !isNaN(parseFloat(security_deposit)))
+      ? Math.max(0, parseFloat(security_deposit))
+      : planDeposit;
+    const planType = planRes.rows.length > 0 ? (planRes.rows[0].type || 'weekly') : 'weekly';
+    const weeklyPaymentDay = status === 'active' ? await getWeeklyPaymentDay(client) : 'tuesday';
+    const nextPayDate = status === 'active'
+      ? computeCycleNextDueDate({ baseDate: start_time || new Date(), planType, weeklyPaymentDay, cyclesCount: 1 }).toISOString()
+      : null;
+    const packageRate = (planPrice + effectivePlanDeposit) || 5100;
     let initialDue = Math.max(0, packageRate - advAmt);
     if (initialDue <= 10) initialDue = 0;
 
@@ -4481,7 +4519,7 @@ app.post('/api/bookings/create', authenticateToken, async (req, res) => {
         ? parseFloat(cycle_amount) || 0
         : Math.max(0, advAmt - allocatedDeposit);
     } else {
-      allocatedDeposit = Math.min(planDeposit || 3500, advAmt);
+      allocatedDeposit = Math.min(effectivePlanDeposit || 3500, advAmt);
       allocatedCycle = Math.max(0, advAmt - allocatedDeposit);
     }
 
@@ -4531,9 +4569,24 @@ app.post('/api/bookings/create', authenticateToken, async (req, res) => {
       ]);
     }
 
-    // If vehicle is assigned and active, mark vehicle as in_use
+    // If vehicle is assigned and active, release any prior active booking on that EV, close rider's queue entry, and mark EV rented
     if (vehicle_id && status === 'active') {
-      await client.query('UPDATE vehicles SET status = $1 WHERE id = $2', ['in_use', vehicle_id]);
+      await client.query(`
+        UPDATE rentals 
+        SET status = 'completed',
+            end_time = CURRENT_TIMESTAMP,
+            remarks = COALESCE(remarks, '') || ' [Reassigned via Direct Booking ' || $1 || ' on ' || TO_CHAR(CURRENT_TIMESTAMP, 'YYYY-MM-DD HH24:MI') || ']'
+        WHERE (id != $1) AND (LOWER(vehicle_id) = LOWER($2) OR LOWER(vehicle_id) = LOWER((SELECT model FROM vehicles WHERE LOWER(id) = LOWER($2) LIMIT 1))) AND status IN ('active', 'in_use')
+      `, [bookingId, vehicle_id]);
+
+      await client.query(`
+        UPDATE rentals
+        SET status = 'completed',
+            end_time = COALESCE(end_time, CURRENT_TIMESTAMP)
+        WHERE user_id = $1 AND status IN ('pre_booking', 'pending_assignment') AND id != $2
+      `, [resolvedUserId, bookingId]);
+
+      await client.query('UPDATE vehicles SET status = $1 WHERE id = $2 OR model = $2', ['rented', vehicle_id]);
     }
 
     // Log wallet/cash transaction if cash or upi collected
@@ -4564,13 +4617,79 @@ app.post('/api/bookings/create', authenticateToken, async (req, res) => {
 });
 
 // Admin endpoint: Record Cash/UPI/Online payment collection for weekly subscription due or booking
+// Helper: Auto-approve matching pending rent/due proofs in wallet_approvals when hub management marks rent
+async function autoApprovePendingRentApprovals(client, { userId, approvalIds, autoApprovePending, paidAmount, remainingDue, modeLabel }) {
+  if (autoApprovePending === false || paidAmount <= 0 || !userId) {
+    return { approvedRows: [], matchedUtrList: [] };
+  }
+
+  let pendingRes;
+  if (Array.isArray(approvalIds) && approvalIds.length > 0) {
+    pendingRes = await client.query(
+      `SELECT * FROM wallet_approvals WHERE user_id = $1 AND status = 'pending' AND id = ANY($2::text[]) ORDER BY date DESC`,
+      [userId, approvalIds.map(String)]
+    );
+  } else {
+    pendingRes = await client.query(
+      `SELECT * FROM wallet_approvals WHERE user_id = $1 AND status = 'pending' AND (utr ILIKE '%DUE_PAYMENT%' OR utr ILIKE '%PAY_DUE%') ORDER BY date DESC`,
+      [userId]
+    );
+  }
+
+  const approvedRows = pendingRes.rows || [];
+  if (approvedRows.length === 0) {
+    return { approvedRows: [], matchedUtrList: [] };
+  }
+
+  const idsToApprove = approvedRows.map(r => r.id);
+  await client.query(
+    "UPDATE wallet_approvals SET status = 'success' WHERE id = ANY($1::text[])",
+    [idsToApprove]
+  );
+
+  if (remainingDue === 0) {
+    await client.query(
+      "UPDATE rider_dues SET status = 'paid', paid_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE user_id = $1 AND status = 'pending'",
+      [userId]
+    );
+  }
+
+  await client.query(`
+    INSERT INTO broadcast_notifications (user_id, title, message, category, action_type, status, recipient_count, created_at)
+    VALUES ($1, '✅ Weekly Rent Approved & Settled', $2, 'due_cleared', 'none', 'sent', 1, CURRENT_TIMESTAMP)
+  `, [userId, `Your rent payment of ₹${paidAmount.toLocaleString('en-IN')} (${modeLabel}) has been verified and settled by hub management.`]);
+
+  return {
+    approvedRows,
+    matchedUtrList: approvedRows.map(r => (r.utr || '').trim()).filter(Boolean)
+  };
+}
+
 app.post(['/api/bookings/:id/collect-cash', '/api/bookings/:id/collect-payment'], authenticateToken, async (req, res) => {
   const client = await pool.connect();
   try {
     const { id } = req.params;
-    const { amount, remarks, payment_mode, weeks_count, payment_date, next_payment_date } = req.body;
-    const paidAmount = parseFloat(amount || 0);
+    const {
+      amount,
+      remarks,
+      payment_mode,
+      weeks_count,
+      payment_date,
+      next_payment_date,
+      carry_forward_due,
+      adjustment_note,
+      approval_ids,
+      auto_approve_pending
+    } = req.body;
+    const paidAmount = Math.max(0, parseFloat(amount || 0) || 0);
+    const remainingDue = carry_forward_due !== undefined && carry_forward_due !== null && carry_forward_due !== ''
+      ? Math.max(0, parseFloat(carry_forward_due) || 0)
+      : 0;
     const mode = (payment_mode || 'cash').toLowerCase();
+
+    if (paidAmount <= 0 && !next_payment_date && !adjustment_note) {
+      return res.status(400).json({ error: 'Please enter a payment amount or specify a schedule adjustment date.' });
+    }
 
     await client.query('BEGIN');
 
@@ -4589,56 +4708,111 @@ app.post(['/api/bookings/:id/collect-cash', '/api/bookings/:id/collect-payment']
     const booking = bookingRes.rows[0];
     const planPrice = parseFloat(booking.plan_price || 1600);
     const planType = (booking.plan_type || '').toLowerCase();
-    let cycleMs = 7 * 24 * 60 * 60 * 1000;
-    if (planType.includes('monthly')) cycleMs = 30 * 24 * 60 * 60 * 1000;
-    else if (planType.includes('daily')) cycleMs = 24 * 60 * 60 * 1000;
 
     const numWeeks = weeks_count ? parseInt(weeks_count, 10) : Math.max(1, Math.round(paidAmount / (planPrice || 1600)));
-    const currentNextDue = booking.next_payment_date ? new Date(booking.next_payment_date) : new Date();
     const now = new Date();
     const recordDate = payment_date ? new Date(payment_date) : now;
 
+    const parseTargetDueDate = (val) => {
+      if (!val) return null;
+      const str = String(val).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+        return new Date(`${str}T12:00:00+05:30`);
+      }
+      return new Date(str);
+    };
+
     let newNextDue;
     if (next_payment_date) {
-      newNextDue = new Date(next_payment_date);
+      newNextDue = parseTargetDueDate(next_payment_date);
     } else {
+      const weeklyPaymentDay = await getWeeklyPaymentDay(client);
       const baseDate = booking.next_payment_date ? new Date(booking.next_payment_date) : (payment_date ? new Date(payment_date) : now);
-      newNextDue = new Date(baseDate.getTime() + (cycleMs * numWeeks));
+      newNextDue = computeCycleNextDueDate({
+        baseDate,
+        planType,
+        weeklyPaymentDay,
+        cyclesCount: numWeeks
+      });
     }
 
-    // Update rental total_cost, payment_status, payment_mode, last_payment_date and next_payment_date
+    // Auto-approve any matching pending payment proof requests for this rider so Admin Panel doesn't require duplicate approval
+    const { approvedRows, matchedUtrList } = await autoApprovePendingRentApprovals(client, {
+      userId: booking.user_id,
+      approvalIds: approval_ids,
+      autoApprovePending: auto_approve_pending,
+      paidAmount,
+      remainingDue,
+      modeLabel: mode.toUpperCase()
+    });
+
+    const proofAuditNote = approvedRows.length > 0
+      ? `Auto-approved ${approvedRows.length} proof(s): ${approvedRows.map(r => `#${r.id}`).join(', ')}`
+      : '';
+
+    const auditSummaryParts = [];
+    if (paidAmount > 0) {
+      auditSummaryParts.push(`${mode.toUpperCase()} Received ₹${paidAmount} (${numWeeks} cycle) on ${recordDate.toLocaleDateString('en-IN')}`);
+    } else {
+      auditSummaryParts.push(`Cycle Adjusted to ${newNextDue.toLocaleDateString('en-IN')}`);
+    }
+    if (adjustment_note) auditSummaryParts.push(adjustment_note);
+    if (remainingDue > 0) auditSummaryParts.push(`Carry-forward due: ₹${remainingDue}`);
+    if (proofAuditNote) auditSummaryParts.push(proofAuditNote);
+    const remarkAppend = ` | ${auditSummaryParts.join(' • ')}`;
+
+    // Update rental total_cost, due_amount, payment_status, payment_mode, last_payment_date and next_payment_date
     await client.query(`
       UPDATE rentals 
       SET total_cost = COALESCE(total_cost, 0) + $1,
-          due_amount = 0.00,
-          payment_status = 'paid',
-          payment_mode = $2,
-          next_payment_date = $3,
-          last_payment_date = $4,
-          remarks = COALESCE(remarks, '') || $5
-      WHERE id = $6
-    `, [paidAmount, mode, newNextDue.toISOString(), recordDate.toISOString(), ` | ${mode.toUpperCase()} Received ₹${paidAmount} (${numWeeks} wk) on ${recordDate.toLocaleDateString('en-IN')}`, id]);
+          due_amount = $2,
+          payment_status = $3,
+          payment_mode = CASE WHEN $1 > 0 THEN $4 ELSE payment_mode END,
+          next_payment_date = $5,
+          last_payment_date = CASE WHEN $1 > 0 THEN $6 ELSE last_payment_date END,
+          remarks = COALESCE(remarks, '') || $7
+      WHERE id = $8
+    `, [
+      paidAmount,
+      remainingDue,
+      remainingDue > 0 ? 'partial' : 'paid',
+      mode,
+      newNextDue.toISOString(),
+      recordDate.toISOString(),
+      remarkAppend,
+      id
+    ]);
 
-    // Record wallet transaction for audit trail
-    let walletRes = await client.query('SELECT id FROM wallets WHERE user_id = $1', [booking.user_id]);
-    let walletId;
-    if (walletRes.rows.length === 0) {
-      const wIns = await client.query('INSERT INTO wallets (user_id, balance) VALUES ($1, 0) RETURNING id', [booking.user_id]);
-      walletId = wIns.rows[0].id;
-    } else {
-      walletId = walletRes.rows[0].id;
+    // Record wallet transaction for audit trail when money was collected
+    if (paidAmount > 0) {
+      let walletRes = await client.query('SELECT id FROM wallets WHERE user_id = $1', [booking.user_id]);
+      let walletId;
+      if (walletRes.rows.length === 0) {
+        const wIns = await client.query('INSERT INTO wallets (user_id, balance) VALUES ($1, 0) RETURNING id', [booking.user_id]);
+        walletId = wIns.rows[0].id;
+      } else {
+        walletId = walletRes.rows[0].id;
+      }
+
+      const txDetailsParts = [remarks || `Weekly Subscription Payment (${numWeeks} wk)`];
+      if (matchedUtrList.length > 0) txDetailsParts.push(`Approved: ${matchedUtrList.join(' ; ')}`);
+
+      await client.query(`
+        INSERT INTO wallet_transactions (id, wallet_id, type, amount, description, status, timestamp)
+        VALUES ($1, $2, 'credit', $3, $4, 'success', $5)
+      `, [`TXN-${mode.toUpperCase()}-${Date.now()}`, walletId, paidAmount, `${mode.toUpperCase()} Collection for Booking #${id} (${txDetailsParts.join(' | ')})`, recordDate.toISOString()]);
     }
 
-    await client.query(`
-      INSERT INTO wallet_transactions (id, wallet_id, type, amount, description, status, timestamp)
-      VALUES ($1, $2, 'credit', $3, $4, 'success', $5)
-    `, [`TXN-${mode.toUpperCase()}-${Date.now()}`, walletId, paidAmount, `${mode.toUpperCase()} Collection for Booking #${id} (${remarks || `Weekly Subscription Payment (${numWeeks} wk)`})`, recordDate.toISOString()]);
-
     await client.query('COMMIT');
-    res.json({ 
-      success: true, 
-      message: `Weekly payment of ₹${paidAmount} (${mode.toUpperCase()}) recorded! Next due date extended to ${newNextDue.toLocaleDateString('en-IN')}.`, 
-      newNextDue: newNextDue.toISOString() 
+    res.json({
+      success: true,
+      message: paidAmount > 0
+        ? `Payment of ₹${paidAmount} (${mode.toUpperCase()}) recorded${approvedRows.length > 0 ? ` & ${approvedRows.length} proof(s) auto-approved` : ''}! Next due date set to ${newNextDue.toLocaleDateString('en-IN')}.`
+        : `Payment schedule adjusted to ${newNextDue.toLocaleDateString('en-IN')}.`,
+      newNextDue: newNextDue.toISOString(),
+      due_amount: remainingDue,
+      autoApprovedCount: approvedRows.length,
+      auto_approved_ids: approvedRows.map(r => r.id)
     });
   } catch (err) {
     await client.query('ROLLBACK');
@@ -4653,8 +4827,11 @@ app.post('/api/bookings/:id/deduct-deposit', authenticateToken, async (req, res)
   const client = await pool.connect();
   try {
     const { id } = req.params;
-    const { amount, remarks, payment_date, next_payment_date } = req.body;
+    const { amount, remarks, payment_date, next_payment_date, carry_forward_due, approval_ids, auto_approve_pending } = req.body;
     const deductAmount = parseFloat(amount || 0);
+    const remainingDue = carry_forward_due !== undefined && carry_forward_due !== null && carry_forward_due !== ''
+      ? Math.max(0, parseFloat(carry_forward_due) || 0)
+      : 0;
 
     await client.query('BEGIN');
 
@@ -4692,10 +4869,17 @@ app.post('/api/bookings/:id/deduct-deposit', authenticateToken, async (req, res)
 
     let newNextDue;
     if (next_payment_date) {
-      newNextDue = new Date(next_payment_date);
+      const str = String(next_payment_date).trim();
+      newNextDue = /^\d{4}-\d{2}-\d{2}$/.test(str) ? new Date(`${str}T12:00:00+05:30`) : new Date(str);
     } else {
+      const weeklyPaymentDay = await getWeeklyPaymentDay(client);
       const baseDate = booking.next_payment_date ? new Date(booking.next_payment_date) : (payment_date ? new Date(payment_date) : now);
-      newNextDue = new Date(baseDate.getTime() + (cycleMs * numWeeks));
+      newNextDue = computeCycleNextDueDate({
+        baseDate,
+        planType,
+        weeklyPaymentDay,
+        cyclesCount: numWeeks
+      });
     }
 
     // Deduct from user deposit balance
@@ -4712,20 +4896,30 @@ app.post('/api/bookings/:id/deduct-deposit', authenticateToken, async (req, res)
     // Update rental status and advance next payment date & last payment date
     await client.query(`
       UPDATE rentals 
-      SET due_amount = 0.00, 
-          payment_status = 'paid',
-          total_cost = COALESCE(total_cost, 0) + $1,
-          next_payment_date = $2,
-          last_payment_date = $3,
-          remarks = COALESCE(remarks, '') || $4
-      WHERE id = $5
-    `, [deductAmount, newNextDue.toISOString(), recordDate.toISOString(), ` | Security Deposit Deducted ₹${deductAmount} on ${recordDate.toLocaleDateString('en-IN')}`, id]);
+      SET due_amount = $1, 
+          payment_status = $2,
+          total_cost = COALESCE(total_cost, 0) + $3,
+          next_payment_date = $4,
+          last_payment_date = $5,
+          remarks = COALESCE(remarks, '') || $6
+      WHERE id = $7
+    `, [remainingDue, remainingDue > 0 ? 'partial' : 'paid', deductAmount, newNextDue.toISOString(), recordDate.toISOString(), ` | Security Deposit Deducted ₹${deductAmount} on ${recordDate.toLocaleDateString('en-IN')}`, id]);
+
+    const { approvedRows: depApprovedRows } = await autoApprovePendingRentApprovals(client, {
+      userId: booking.user_id,
+      approvalIds: approval_ids,
+      autoApprovePending: auto_approve_pending,
+      paidAmount: deductAmount,
+      remainingDue,
+      modeLabel: 'SECURITY DEPOSIT'
+    });
 
     await client.query('COMMIT');
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: `Successfully settled ₹${deductAmount} from ${booking.user_name}'s security deposit! Next due date extended to ${newNextDue.toLocaleDateString('en-IN')}.`,
-      newNextDue: newNextDue.toISOString()
+      newNextDue: newNextDue.toISOString(),
+      autoApprovedCount: depApprovedRows.length
     });
   } catch (err) {
     await client.query('ROLLBACK');
@@ -4740,8 +4934,8 @@ app.put('/api/bookings/:id', authenticateToken, async (req, res) => {
   const client = await pool.connect();
   try {
     const { id } = req.params;
-    const { 
-      vehicle_id, status, remarks, collected_amount, advance_paid, handover_amount, 
+    const {
+      vehicle_id, status, remarks, collected_amount, advance_paid, handover_amount,
       payment_mode, advance_payment_mode, handover_payment_mode,
       advance_remarks, handover_remarks, handover_id,
       pre_booking_date, user_name, user_phone, start_time, assignment_date,
@@ -4770,11 +4964,13 @@ app.put('/api/bookings/:id', authenticateToken, async (req, res) => {
 
     let planPrice = 1600;
     let planDeposit = 3500;
+    let bookingPlanType = 'weekly';
     if (currentBooking.plan_id) {
-      const pRes = await client.query('SELECT price, security_deposit FROM plans WHERE id = $1', [currentBooking.plan_id]);
+      const pRes = await client.query('SELECT price, security_deposit, type FROM plans WHERE id = $1', [currentBooking.plan_id]);
       if (pRes.rows.length > 0) {
         planPrice = parseFloat(pRes.rows[0].price || 0);
         planDeposit = parseFloat(pRes.rows[0].security_deposit || 0);
+        bookingPlanType = pRes.rows[0].type || 'weekly';
       }
     }
     const packageRate = (planPrice + planDeposit) || 5100;
@@ -4788,13 +4984,13 @@ app.put('/api/bookings/:id', authenticateToken, async (req, res) => {
     }
     if (due !== null && due <= 10) due = 0.00;
     const pDate = pre_booking_date ? new Date(pre_booking_date).toISOString() : null;
-    
+
     // Resolve advance paid safely
     let advPaid = advance_paid !== undefined && advance_paid !== '' && advance_paid !== null ? parseFloat(advance_paid) : null;
     if (advPaid === null && currentBooking.advance_paid !== null) {
       advPaid = parseFloat(currentBooking.advance_paid);
     }
-    
+
     const hndAmount = handover_amount !== undefined && handover_amount !== '' && handover_amount !== null ? parseFloat(handover_amount) : null;
     const assignDate = (assignment_date || start_time) ? new Date(assignment_date || start_time).toISOString() : (status === 'active' ? new Date().toISOString() : null);
 
@@ -4868,16 +5064,16 @@ app.put('/api/bookings/:id', authenticateToken, async (req, res) => {
       WHERE id = $18
       RETURNING *
     `, [
-      vehicle_id || null, 
-      resolvedStatus, 
-      remarks !== undefined ? remarks : null, 
-      paid, 
-      payment_mode || null, 
-      pDate, 
-      due, 
-      advPaid, 
-      hndAmount, 
-      assignDate, 
+      vehicle_id || null,
+      resolvedStatus,
+      remarks !== undefined ? remarks : null,
+      paid,
+      payment_mode || null,
+      pDate,
+      due,
+      advPaid,
+      hndAmount,
+      assignDate,
       advance_payment_mode || null,
       handover_payment_mode || payment_mode || null,
       advance_remarks || null,
@@ -4926,7 +5122,13 @@ app.put('/api/bookings/:id', authenticateToken, async (req, res) => {
 
       // 2. Start the payment cycle from custom assignment date/time or current timestamp
       const customStartDate = (start_time || assignment_date) ? new Date(start_time || assignment_date) : new Date();
-      const nextPaymentDate = new Date(customStartDate.getTime() + 7 * 24 * 60 * 60 * 1000);
+      const weeklyPaymentDay = await getWeeklyPaymentDay(client);
+      const nextPaymentDate = computeCycleNextDueDate({
+        baseDate: customStartDate,
+        planType: bookingPlanType,
+        weeklyPaymentDay,
+        cyclesCount: 1
+      });
       await client.query(`
         UPDATE rentals 
         SET start_time = $1,
@@ -5035,7 +5237,7 @@ app.get('/api/updates', authenticateToken, async (req, res) => {
     for (const r of dueRentalsRes.rows) {
       let expiryDate = r.next_payment_date ? new Date(r.next_payment_date) : null;
       const planType = (r.plan_type || '').toLowerCase();
-      
+
       if (!expiryDate && r.start_time) {
         expiryDate = new Date(r.start_time);
         if (planType.includes('weekly')) {
@@ -5051,7 +5253,7 @@ app.get('/api/updates', authenticateToken, async (req, res) => {
       if (expiryDate && expiryDate <= now) {
         const formattedExpiry = expiryDate.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' });
         const suggestedPrice = parseFloat(r.plan_price || 230);
-        
+
         // Suggested next due date
         const nextDue = new Date(now);
         if (planType.includes('weekly')) nextDue.setDate(nextDue.getDate() + 7);
@@ -5100,17 +5302,25 @@ app.post('/api/rentals/:id/confirm-renewal-payment', authenticateToken, async (r
     const { amount, next_payment_date, payment_mode } = req.body;
 
     const paidAmount = parseFloat(amount || 0);
-    const finalNextPayment = next_payment_date ? new Date(next_payment_date) : null;
 
     await client.query('BEGIN');
 
-    const rentalRes = await client.query('SELECT * FROM rentals WHERE id = $1', [id]);
+    const rentalRes = await client.query('SELECT r.*, p.type as plan_type FROM rentals r LEFT JOIN plans p ON p.id = r.plan_id WHERE r.id = $1', [id]);
     if (rentalRes.rows.length === 0) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Rental not found.' });
     }
 
     const rental = rentalRes.rows[0];
+    const weeklyPaymentDay = await getWeeklyPaymentDay(client);
+    const finalNextPayment = next_payment_date
+      ? new Date(next_payment_date)
+      : computeCycleNextDueDate({
+        baseDate: rental.next_payment_date || new Date(),
+        planType: rental.plan_type || 'weekly',
+        weeklyPaymentDay,
+        cyclesCount: 1
+      });
 
     // Update rental total cost and next payment date
     const updatedRental = await client.query(`
@@ -5128,8 +5338,8 @@ app.post('/api/rentals/:id/confirm-renewal-payment', authenticateToken, async (r
     }
 
     await client.query('COMMIT');
-    res.json({ 
-      success: true, 
+    res.json({
+      success: true,
       message: `Payment of ₹${paidAmount} confirmed and plan renewed until ${finalNextPayment ? finalNextPayment.toLocaleDateString() : 'next period'}!`,
       rental: updatedRental.rows[0]
     });
@@ -5157,11 +5367,11 @@ app.get('/api/rentals', authenticateToken, async (req, res) => {
       LEFT JOIN plans p ON p.id = r.plan_id
       ORDER BY r.start_time DESC NULLS LAST, r.id DESC
     `);
-    
+
     const formatted = result.rows.map(r => {
       const start = r.start_time ? new Date(r.start_time) : null;
       const end = r.end_time ? new Date(r.end_time) : null;
-      
+
       let durationText = 'N/A';
       if (start) {
         const endRef = end || new Date();
@@ -5194,12 +5404,12 @@ app.get('/api/rentals', authenticateToken, async (req, res) => {
         raw_end_time: r.end_time,
         raw_total_cost: r.total_cost,
         raw_next_payment_date: r.next_payment_date,
-        startTime: start ? start.toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute:'2-digit', hour12: true, timeZone: 'Asia/Kolkata' }) : 'Awaiting Assignment',
-        endTime: end 
-          ? end.toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute:'2-digit', hour12: true, timeZone: 'Asia/Kolkata' }) 
+        startTime: start ? start.toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' }) : 'Awaiting Assignment',
+        endTime: end
+          ? end.toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' })
           : (r.status === 'active' || r.status === 'in_use' ? 'Currently In-Use' : r.status === 'pending_return' ? 'Return Requested' : 'N/A'),
         duration: durationText,
-        next_payment_date: r.next_payment_date ? new Date(r.next_payment_date).toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute:'2-digit', hour12: true, timeZone: 'Asia/Kolkata' }) : null,
+        next_payment_date: r.next_payment_date ? new Date(r.next_payment_date).toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true, timeZone: 'Asia/Kolkata' }) : null,
         rentCollected: r.total_cost || r.plan_price ? `₹${parseFloat(r.total_cost || r.plan_price || 0).toLocaleString('en-IN')}` : '₹0',
         deposit: r.security_deposit_paid || (parseFloat(r.security_deposit_balance || 0) >= 2000) ? `₹${parseFloat(r.security_deposit_balance || 2000).toLocaleString('en-IN')} (Paid)` : 'Pending',
         status: r.status || 'pending_assignment'
@@ -5373,10 +5583,10 @@ app.post('/api/rentals/:id/switch-plan', authenticateToken, async (req, res) => 
     const plan = planRes.rows[0];
 
     await pool.query('UPDATE rentals SET plan_id = $1 WHERE id = $2', [plan_id, id]);
-    res.json({ 
-      success: true, 
-      message: `Rental plan updated to ${plan.name} (${plan.type})`, 
-      plan 
+    res.json({
+      success: true,
+      message: `Rental plan updated to ${plan.name} (${plan.type})`,
+      plan
     });
   } catch (err) {
     console.error('Switch plan error:', err);
@@ -5432,7 +5642,21 @@ app.post('/api/rentals/record', authenticateToken, async (req, res) => {
     const rentalStatus = status || 'active';
     const finalStartTime = start_time ? new Date(start_time) : new Date();
     const finalEndTime = end_time ? new Date(end_time) : null;
-    const finalNextPay = next_payment_date ? new Date(next_payment_date) : null;
+    let finalNextPay = next_payment_date ? new Date(next_payment_date) : null;
+    if (!finalNextPay && (rentalStatus === 'active' || rentalStatus === 'in_use')) {
+      let recPlanType = 'weekly';
+      if (cleanPlanId) {
+        const ptRes = await client.query('SELECT type FROM plans WHERE id = $1', [cleanPlanId]);
+        if (ptRes.rows.length > 0) recPlanType = ptRes.rows[0].type || 'weekly';
+      }
+      const weeklyPaymentDay = await getWeeklyPaymentDay(client);
+      finalNextPay = computeCycleNextDueDate({
+        baseDate: finalStartTime,
+        planType: recPlanType,
+        weeklyPaymentDay,
+        cyclesCount: 1
+      });
+    }
 
     const result = await client.query(`
       INSERT INTO rentals (id, user_id, vehicle_id, plan_id, start_time, end_time, total_cost, status, next_payment_date)
@@ -5818,7 +6042,7 @@ app.get('/api/rentals/due-renewals', authenticateToken, async (req, res) => {
     const formatted = result.rows.map(r => {
       let expiryDate = r.next_payment_date ? new Date(r.next_payment_date) : null;
       const planType = (r.plan_type || '').toLowerCase();
-      
+
       if (!expiryDate && r.start_time) {
         expiryDate = new Date(r.start_time);
         if (planType.includes('weekly')) {
@@ -5832,7 +6056,7 @@ app.get('/api/rentals/due-renewals', authenticateToken, async (req, res) => {
 
       const isOverdue = expiryDate ? expiryDate <= now : false;
       const suggestedPrice = parseFloat(r.plan_price || 230);
-      
+
       // Suggested next date
       const nextDue = new Date(now);
       if (planType.includes('weekly')) nextDue.setDate(nextDue.getDate() + 7);
@@ -5892,7 +6116,7 @@ app.post('/api/wallet_approvals/:id/approve', authenticateToken, async (req, res
   try {
     const { id } = req.params;
     await client.query('BEGIN');
-    
+
     const approvalRes = await client.query('SELECT * FROM wallet_approvals WHERE id = $1', [id]);
     if (approvalRes.rows.length === 0) {
       await client.query('ROLLBACK');
@@ -6005,20 +6229,27 @@ app.post('/api/wallet_approvals/:id/approve', authenticateToken, async (req, res
         );
         if (activeRentalRes.rows.length > 0) {
           const rental = activeRentalRes.rows[0];
-          const planType = (rental.plan_type || rental.plan_name || '').toLowerCase();
-          let daysToAdd = 7;
-          if (planType.includes('monthly') || planType.includes('30')) daysToAdd = 30;
-          else if (planType.includes('daily') || planType.includes('1')) daysToAdd = 1;
-          else if (planType.includes('weekly') || planType.includes('7')) daysToAdd = 7;
-
+          const planType = (rental.plan_type || rental.plan_name || 'weekly').toLowerCase();
+          const weeklyPaymentDay = await getWeeklyPaymentDay(client);
           const baseDate = rental.next_payment_date && new Date(rental.next_payment_date) > new Date()
             ? new Date(rental.next_payment_date)
             : new Date();
-          const newDueDate = new Date(baseDate.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
+          const newDueDate = computeCycleNextDueDate({
+            baseDate,
+            planType,
+            weeklyPaymentDay,
+            cyclesCount: 1
+          });
 
           await client.query(
-            "UPDATE rentals SET next_payment_date = $1 WHERE id = $2",
-            [newDueDate.toISOString(), rental.id]
+            `UPDATE rentals
+             SET next_payment_date = $1,
+                 due_amount = 0.00,
+                 payment_status = 'paid',
+                 total_cost = COALESCE(total_cost, 0) + $2,
+                 last_payment_date = CURRENT_TIMESTAMP
+             WHERE id = $3`,
+            [newDueDate.toISOString(), cycPaid > 0 ? cycPaid : amount, rental.id]
           );
         }
       }
@@ -6302,8 +6533,8 @@ app.post('/api/wallet/pay-due-balance', authenticateToken, async (req, res) => {
     const currentBalance = parseFloat(walletRes.rows[0].balance || 0);
     if (currentBalance < numAmount) {
       await client.query('ROLLBACK');
-      return res.status(400).json({ 
-        error: `Insufficient wallet balance. Available: ₹${currentBalance}, Required: ₹${numAmount}` 
+      return res.status(400).json({
+        error: `Insufficient wallet balance. Available: ₹${currentBalance}, Required: ₹${numAmount}`
       });
     }
 
@@ -6341,15 +6572,17 @@ app.post('/api/wallet/pay-due-balance', authenticateToken, async (req, res) => {
       if (activeRentalRes.rows.length > 0) {
         const rental = activeRentalRes.rows[0];
         const planType = (rental.plan_type || rental.plan_name || '').toLowerCase();
-        let daysToAdd = 7;
-        if (planType.includes('monthly') || planType.includes('30')) daysToAdd = 30;
-        else if (planType.includes('daily') || planType.includes('1')) daysToAdd = 1;
-        else if (planType.includes('weekly') || planType.includes('7')) daysToAdd = 7;
+        const weeklyPaymentDay = await getWeeklyPaymentDay(client);
 
         const baseDate = rental.next_payment_date && new Date(rental.next_payment_date) > new Date()
           ? new Date(rental.next_payment_date)
           : new Date();
-        const newDueDate = new Date(baseDate.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
+        const newDueDate = computeCycleNextDueDate({
+          baseDate,
+          planType,
+          weeklyPaymentDay,
+          cyclesCount: 1
+        });
 
         await client.query(
           "UPDATE rentals SET next_payment_date = $1 WHERE id = $2",
@@ -6405,7 +6638,7 @@ app.post('/api/wallet/pay-due-balance', authenticateToken, async (req, res) => {
 app.get('/api/wallet/my-wallet', authenticateToken, async (req, res) => {
   try {
     const user_id = req.user.id;
-    
+
     // Ensure wallet exists
     let walletRes = await pool.query('SELECT * FROM wallets WHERE user_id = $1', [user_id]);
     if (walletRes.rows.length === 0) {
@@ -6493,7 +6726,7 @@ app.get('/api/wallet/my-wallet', authenticateToken, async (req, res) => {
       const sTime = new Date(s.date).getTime();
 
       // Check if this deposit event was already recorded in wallet_transactions
-      const isAlreadyInWalletTxns = 
+      const isAlreadyInWalletTxns =
         existingTxnDescriptions.has(sDesc) ||
         sDesc.includes('rnt-') ||
         sDesc.includes('plan_booking') ||
@@ -6530,7 +6763,7 @@ app.get('/api/wallet/my-wallet', authenticateToken, async (req, res) => {
     cfOrdersRes.rows.forEach(c => {
       const orderId = c.order_id || '';
       // If order is fulfilled, check if already included in wallet_transactions
-      const alreadyInTxns = txnRes.rows.some(t => 
+      const alreadyInTxns = txnRes.rows.some(t =>
         (t.description && t.description.includes(orderId)) || (t.id && t.id.includes(orderId))
       );
       if (alreadyInTxns) return;
@@ -7180,7 +7413,7 @@ function generateServiceInvoiceHTML(srv, baseUrl = '', dynamicUpiId = '') {
           amount: parseFloat(it.amount || ((it.qty || 1) * (it.rate || it.price || 0)))
         }));
       }
-    } catch (e) {}
+    } catch (e) { }
   }
 
   // Fallback: If no structured items_breakdown, parse from parts_replaced string
@@ -7532,15 +7765,15 @@ app.get('/api/maintenance/:id/invoice', async (req, res) => {
 // CASHFREE KYC (DIGILOCKER AADHAAR) APIs
 // ==========================================
 
-const CASHFREE_BASE_URL = process.env.CASHFREE_ENV === 'PRODUCTION' 
-  ? 'https://api.cashfree.com/verification' 
+const CASHFREE_BASE_URL = process.env.CASHFREE_ENV === 'PRODUCTION'
+  ? 'https://api.cashfree.com/verification'
   : 'https://sandbox.cashfree.com/verification';
 
 // 1. Initiate Aadhaar Verification (Called by Mobile App)
 app.post('/api/kyc/aadhaar/initiate', authenticateToken, async (req, res) => {
   try {
     const user_id = req.user.id || req.body.user_id; // Assume mobile passes user_id if needed
-    
+
     // Call Cashfree API to generate Digilocker verification link
     // Note: This is standard representation of Cashfree Verification API
     const response = await fetch(`${CASHFREE_BASE_URL}/digilocker/create-url`, {
@@ -7562,7 +7795,7 @@ app.post('/api/kyc/aadhaar/initiate', authenticateToken, async (req, res) => {
     }
 
     const data = await response.json();
-    
+
     // Save reference ID to DB
     await pool.query('UPDATE users SET cashfree_ref = $1, kyc_status = $2 WHERE id = $3', [data.verification_id, 'in_progress', user_id]);
 
@@ -7576,12 +7809,12 @@ app.post('/api/kyc/aadhaar/initiate', authenticateToken, async (req, res) => {
 app.post('/api/kyc/webhook/cashfree', async (req, res) => {
   try {
     const { verification_id, status, aadhaar_number } = req.body;
-    
+
     // In production, verify the webhook signature here using your Secret!
-    
+
     if (status === 'SUCCESS') {
       await pool.query('UPDATE users SET kyc_status = $1 WHERE cashfree_ref = $2', ['verified', verification_id]);
-      
+
       // Auto-approve their account approval document if they had one pending
       await pool.query(`
         UPDATE account_approvals a
@@ -7589,7 +7822,7 @@ app.post('/api/kyc/webhook/cashfree', async (req, res) => {
         FROM users u
         WHERE u.id = a.user_id AND u.cashfree_ref = $1 AND a.document_type = 'Aadhar Card'
       `, [verification_id]);
-      
+
     } else if (status === 'FAILED') {
       await pool.query('UPDATE users SET kyc_status = $1 WHERE cashfree_ref = $2', ['failed', verification_id]);
     }
@@ -7679,14 +7912,17 @@ async function fulfillCashfreeOrder(orderRecord, cfData = {}) {
         if (activeRentalRes.rows.length > 0) {
           const rental = activeRentalRes.rows[0];
           const planType = (rental.plan_type || rental.plan_name || '').toLowerCase();
-          let daysToAdd = 7;
-          if (planType.includes('monthly') || planType.includes('30')) daysToAdd = 30;
-          else if (planType.includes('daily') || planType.includes('1')) daysToAdd = 1;
+          const weeklyPaymentDay = await getWeeklyPaymentDay(client);
 
           const baseDate = rental.next_payment_date && new Date(rental.next_payment_date) > new Date()
             ? new Date(rental.next_payment_date)
             : new Date();
-          const newDueDate = new Date(baseDate.getTime() + daysToAdd * 24 * 60 * 60 * 1000);
+          const newDueDate = computeCycleNextDueDate({
+            baseDate,
+            planType,
+            weeklyPaymentDay,
+            cyclesCount: 1
+          });
 
           await client.query("UPDATE rentals SET next_payment_date = $1, total_cost = COALESCE(total_cost, 0) + $2 WHERE id = $3", [newDueDate.toISOString(), cycAmt, rental.id]);
         }
@@ -8164,7 +8400,7 @@ app.get('/api/payments/cashfree/return', async (req, res) => {
               failureReason = 'Payment was cancelled by user';
             }
           }
-        } catch (pe) {}
+        } catch (pe) { }
 
         await pool.query(
           `UPDATE cashfree_orders SET order_status = $1, cf_response = $2, updated_at = CURRENT_TIMESTAMP WHERE order_id = $3`,
@@ -8432,7 +8668,7 @@ app.get('/api/stands', authenticateToken, async (req, res) => {
 app.post('/api/stands', authenticateToken, async (req, res) => {
   try {
     const { name, address, capacity } = req.body;
-    
+
     const result = await pool.query(
       'INSERT INTO stands (name, address, capacity) VALUES ($1, $2, $3) RETURNING *',
       [name, address, capacity || 10]
@@ -8521,17 +8757,19 @@ app.put('/api/security-deposits/config', authenticateToken, async (req, res) => 
 // ==========================================
 app.get('/api/config/public', async (req, res) => {
   try {
-    const result = await pool.query("SELECT key, value FROM system_settings WHERE key IN ('upi_id', 'upi_name', 'min_security_deposit', 'upi_qr_image')");
+    const result = await pool.query("SELECT key, value FROM system_settings WHERE key IN ('upi_id', 'upi_name', 'min_security_deposit', 'upi_qr_image', 'weekly_payment_day')");
     let dbUpiId = null;
     let dbUpiName = null;
     let dbUpiQr = null;
     let minDeposit = 2000;
-    
+    let weeklyPaymentDay = 'tuesday';
+
     result.rows.forEach(r => {
       if (r.key === 'upi_id' && r.value) dbUpiId = r.value.trim();
       if (r.key === 'upi_name' && r.value) dbUpiName = r.value.trim();
       if (r.key === 'upi_qr_image' && r.value) dbUpiQr = r.value.trim();
       if (r.key === 'min_security_deposit' && !isNaN(r.value)) minDeposit = parseFloat(r.value);
+      if (r.key === 'weekly_payment_day' && r.value) weeklyPaymentDay = normalizeWeeklyPaymentDay(r.value);
     });
 
     // Admin Panel settings stored in system_settings have the highest priority
@@ -8545,7 +8783,8 @@ app.get('/api/config/public', async (req, res) => {
       upi_id: finalUpiId,
       upi_name: finalUpiName,
       upi_qr_image: dbUpiQr || null,
-      min_security_deposit: minDeposit
+      min_security_deposit: minDeposit,
+      weekly_payment_day: weeklyPaymentDay
     });
   } catch (err) {
     console.error('Error fetching public config:', err);
@@ -8553,8 +8792,40 @@ app.get('/api/config/public', async (req, res) => {
       upi_id: (process.env.UPI_ID || '9113750231@oksbi').trim(),
       upi_name: (process.env.UPI_NAME || 'LocalToto').trim(),
       upi_qr_image: null,
-      min_security_deposit: 2000
+      min_security_deposit: 2000,
+      weekly_payment_day: 'tuesday'
     });
+  }
+});
+
+// Admin Billing / Weekly Payment Day Settings
+app.get('/api/settings/billing', authenticateToken, async (req, res) => {
+  try {
+    const weekly_payment_day = await getWeeklyPaymentDay(pool);
+    res.json({ weekly_payment_day });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.put('/api/settings/billing', authenticateToken, async (req, res) => {
+  try {
+    const { weekly_payment_day } = req.body;
+    const normalizedDay = normalizeWeeklyPaymentDay(weekly_payment_day);
+
+    await pool.query(`
+      INSERT INTO system_settings (key, value)
+      VALUES ('weekly_payment_day', $1)
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
+    `, [normalizedDay]);
+
+    res.json({
+      success: true,
+      weekly_payment_day: normalizedDay,
+      message: `Weekly payment day saved (${normalizedDay}).`
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
   }
 });
 
@@ -8616,7 +8887,7 @@ app.get('/api/security-deposits', authenticateToken, async (req, res) => {
   try {
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS security_deposit_balance DECIMAL(10, 2) NOT NULL DEFAULT 0.00`);
     await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS security_deposit_paid BOOLEAN NOT NULL DEFAULT false`);
-    
+
     // Get min deposit setting
     const configRes = await pool.query("SELECT value FROM system_settings WHERE key = 'min_security_deposit'");
     const minDeposit = configRes.rows.length > 0 ? parseFloat(configRes.rows[0].value) : 2000;
@@ -8932,7 +9203,7 @@ app.post('/api/catalog/parts', authenticateToken, async (req, res) => {
     if (!name) return res.status(400).json({ error: 'Part name is required' });
     const parsedPrice = parseFloat(price) || parseFloat(mrp) || 0;
     const parsedMrp = parseFloat(mrp) || parsedPrice;
-    
+
     const result = await pool.query(
       `INSERT INTO parts_catalog (name, part_number, mrp, price, stock_quantity, image_url, category, description, status)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
@@ -8991,7 +9262,7 @@ app.patch('/api/catalog/parts/:id/stock', authenticateToken, async (req, res) =>
     const { delta, stock_quantity } = req.body;
     let query = `UPDATE parts_catalog SET stock_quantity = $1 WHERE id = $2 RETURNING *`;
     let params = [parseInt(stock_quantity, 10) || 0, id];
-    
+
     if (delta !== undefined) {
       query = `UPDATE parts_catalog SET stock_quantity = GREATEST(0, stock_quantity + $1) WHERE id = $2 RETURNING *`;
       params = [parseInt(delta, 10) || 0, id];
@@ -9094,13 +9365,145 @@ app.delete('/api/catalog/services/:id', authenticateToken, async (req, res) => {
   }
 });
 
+// Serve the Rider Web App at /app ONLY inside the official LT.ev mobile WebView shell (Option B gate)
+const APP_ACCESS_KEY = process.env.APP_ACCESS_KEY || 'lt-ev-app-gate-2026-9f4c2b8a';
+
+const safeCompareStrings = (a, b) => {
+  const bufA = Buffer.from(String(a || ''), 'utf8');
+  const bufB = Buffer.from(String(b || ''), 'utf8');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
+const parseCookiesFromHeader = (cookieHeader = '') => {
+  const out = {};
+  if (!cookieHeader) return out;
+  String(cookieHeader).split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx <= 0) return;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try { out[key] = decodeURIComponent(val); } catch { out[key] = val; }
+    }
+  });
+  return out;
+};
+
+const sendNotFoundResponse = (req, res) => {
+  res.status(404);
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  if ((req.headers.accept || '').includes('application/json')) {
+    return res.json({ error: 'Not Found' });
+  }
+  return res.type('html').send(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>404 - Page Not Found</title>
+    <style>
+      body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #f8fafc; color: #0f172a; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 24px; }
+      .box { text-align: center; max-width: 420px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 32px 24px; box-shadow: 0 4px 16px rgba(15, 23, 42, 0.05); }
+      .code { font-size: 44px; font-weight: 800; color: #334155; margin: 0 0 6px; letter-spacing: -1px; }
+      h1 { font-size: 18px; margin: 0 0 8px; color: #0f172a; }
+      p { font-size: 13.5px; color: #64748b; margin: 0; line-height: 1.5; }
+    </style>
+  </head>
+  <body>
+    <div class="box">
+      <div class="code">404</div>
+      <h1>Page Not Found</h1>
+      <p>The page you are looking for does not exist or could not be found.</p>
+    </div>
+  </body>
+</html>`);
+};
+
+const requireRiderAppGate = (req, res, next) => {
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  const ua = String(req.headers['user-agent'] || '');
+  const hasAppUa = ua.includes('LTEVApp/');
+  if (!hasAppUa) {
+    return sendNotFoundResponse(req, res);
+  }
+
+  const headerKey = String(req.headers['x-lt-app-key'] || '');
+  const hasValidKey = safeCompareStrings(headerKey, APP_ACCESS_KEY);
+
+  if (hasValidKey) {
+    const isHttps = req.secure || String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+    const gateToken = jwt.sign({ purpose: 'lt_app_gate', ua: 'LTEVApp' }, JWT_SECRET, { expiresIn: '24h' });
+    res.cookie('lt_app_gate', gateToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isHttps,
+      path: '/app',
+      maxAge: 24 * 60 * 60 * 1000
+    });
+    return next();
+  }
+
+  const cookies = parseCookiesFromHeader(req.headers.cookie);
+  const gateCookie = cookies.lt_app_gate;
+  if (gateCookie) {
+    try {
+      const decoded = jwt.verify(gateCookie, JWT_SECRET);
+      if (decoded?.purpose === 'lt_app_gate') {
+        return next();
+      }
+    } catch {
+      // Invalid or expired cookie
+    }
+  }
+
+  return sendNotFoundResponse(req, res);
+};
+
+const riderWebAppDir = path.join(__dirname, 'public', 'rider-app');
+app.use('/app', requireRiderAppGate);
+app.use('/app', express.static(riderWebAppDir, {
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('index.html') || filePath.endsWith('manifest.json') || filePath.endsWith('sw.js')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+      res.setHeader('Pragma', 'no-cache');
+      res.setHeader('Expires', '0');
+    }
+  }
+}));
+
+app.get(['/app', '/app/{*splat}'], (req, res, next) => {
+  const indexFile = path.join(riderWebAppDir, 'index.html');
+  if (fs.existsSync(indexFile)) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    return res.sendFile(indexFile);
+  }
+  next();
+});
+
 // Serve the React Admin Dashboard in production
 if (process.env.NODE_ENV === 'production' || process.env.RAILWAY_ENVIRONMENT) {
-  app.use(express.static(path.join(__dirname, 'dist')));
-  
+  app.use(express.static(path.join(__dirname, 'dist'), {
+    setHeaders: (res, filePath) => {
+      if (filePath.endsWith('.webmanifest')) {
+        res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      }
+      if (filePath.endsWith('index.html') || filePath.endsWith('manifest.webmanifest') || filePath.endsWith('sw.js')) {
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+        res.setHeader('Pragma', 'no-cache');
+        res.setHeader('Expires', '0');
+      }
+    }
+  }));
+
   // Express 5 catch-all fallback for React Router
   app.use((req, res, next) => {
-    if (req.method === 'GET' && !req.path.startsWith('/api') && !req.path.startsWith('/uploads')) {
+    if (req.method === 'GET' && !req.path.startsWith('/api') && !req.path.startsWith('/uploads') && !req.path.startsWith('/app')) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
       return res.sendFile(path.join(__dirname, 'dist', 'index.html'));
     }
     next();

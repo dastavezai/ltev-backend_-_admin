@@ -203,6 +203,15 @@
   display: none;
 }
 
+/* Rent Records Table View (Desktop) vs Mobile Cards */
+.mgmt-rent-table-wrapper {
+  display: block;
+}
+
+.mgmt-rent-mobile-cards {
+  display: none;
+}
+
 .mgmt-mobile-service-card {
   background: #ffffff;
   border: 1px solid #e2e8f0;
@@ -379,6 +388,18 @@
   }
 
   .mgmt-service-records-mobile-cards {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+    padding: 10px !important;
+  }
+
+  /* Switch Rent Management from table to touch cards on mobile */
+  .mgmt-rent-table-wrapper {
+    display: none !important;
+  }
+
+  .mgmt-rent-mobile-cards {
     display: flex !important;
     flex-direction: column !important;
     gap: 10px !important;

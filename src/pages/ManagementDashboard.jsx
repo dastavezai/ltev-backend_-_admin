@@ -3,7 +3,7 @@ import {
   Wrench, DollarSign, Calendar, CalendarPlus, CalendarCheck, Search, Plus, RefreshCw, 
   CheckCircle, Clock, Send, X, Check, ExternalLink, 
   Bike, AlertCircle, ArrowRight, RotateCcw, User, Phone, MapPin, Trash2, FileText, ShieldCheck, CreditCard, AlertTriangle,
-  Package, Upload, Image as ImageIcon, Tag
+  Package, Upload, Image as ImageIcon, Tag, Zap, Eye
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useNavigate } from 'react-router-dom';
@@ -16,6 +16,16 @@ import {
   getSwapSettings, 
   getMonthDisplayName 
 } from '../utils/batterySwapService';
+import {
+  computeCycleNextDueDate,
+  getWeeklyPaymentDayName,
+  getIstDateString,
+  getIstWeekdayName,
+  istCalendarDaysDiff,
+  isAlignedToWeeklyDay,
+  getUpcomingWeeklyCycleTargets,
+  istDateStringToNoonIso
+} from '../utils/billingCycle';
 
 const SERVICE_PRESETS = [
   'General Periodic Service & Tuning',
@@ -55,6 +65,8 @@ export default function ManagementDashboard() {
   const [users, setUsers] = useState([]);
   const [plans, setPlans] = useState([]);
   const [maintenanceLogs, setMaintenanceLogs] = useState([]);
+  const [walletApprovals, setWalletApprovals] = useState([]);
+  const [weeklyPaymentDay, setWeeklyPaymentDay] = useState('tuesday');
 
   // Search
   const [searchQuery, setSearchQuery] = useState('');
@@ -143,12 +155,22 @@ export default function ManagementDashboard() {
   // -------------------------------------------------------------
   // TAB 2: RENT & PAYMENTS STATE
   // -------------------------------------------------------------
-  const [rentFilter, setRentFilter] = useState('all'); // 'all' | 'weekly' | 'monthly' | 'overdue' | 'due_soon'
+  const [rentFilter, setRentFilter] = useState('all'); // 'all' | 'weekly' | 'monthly' | 'overdue' | 'due_soon' | 'off_cycle'
   const [rentPaymentModalOpen, setRentPaymentModalOpen] = useState(false);
   const [selectedRentalForPayment, setSelectedRentalForPayment] = useState(null);
   const [rentPaymentForm, setRentPaymentForm] = useState({
     cycle_count: '1',
+    target_due_date: '',
+    reference_amount: '1600',
+    round_off_amount: '0',
+    shortfall_handling: 'waive',
+    auto_approve_proofs: true,
     remarks: ''
+  });
+  const [rentProofLightbox, setRentProofLightbox] = useState({
+    open: false,
+    proof: null,
+    rental: null
   });
   const [rentPaymentRows, setRentPaymentRows] = useState([
     { mode: 'cash', amount: '1600', remarks: '' }
@@ -196,10 +218,15 @@ export default function ManagementDashboard() {
     email: '',
     kyc_status: 'verified',
     plan_id: '',
-    booking_type: 'pre_booking',
+    security_deposit: '3500',
+    booking_type: 'pre_booking', // 'pre_booking' | 'direct'
+    vehicle_id: '',
+    initial_swaps: 0,
     pre_booking_date: getLocalDatetimeString(),
     remarks: ''
   });
+  const [createBookingEvSearch, setCreateBookingEvSearch] = useState('');
+  const [createBookingOnlyAvailable, setCreateBookingOnlyAvailable] = useState(true);
   const [createBookingPaymentRows, setCreateBookingPaymentRows] = useState([
     { mode: 'cash', amount: '1500', remarks: '' }
   ]);
@@ -209,7 +236,7 @@ export default function ManagementDashboard() {
   const fetchOperationsData = useCallback(async () => {
     setLoading(true);
     try {
-      const [vehRes, standsRes, bkgRes, usrRes, plnRes, mntRes, catSvcRes, catPrtRes, upiRes] = await Promise.all([
+      const [vehRes, standsRes, bkgRes, usrRes, plnRes, mntRes, catSvcRes, catPrtRes, upiRes, pubCfgRes, wapRes] = await Promise.all([
         axios.get(`${API_BASE}/api/vehicles`, authHeaders).catch(() => ({ data: [] })),
         axios.get(`${API_BASE}/api/stands`, authHeaders).catch(() => ({ data: [] })),
         axios.get(`${API_BASE}/api/bookings/all`, authHeaders).catch(() => ({ data: [] })),
@@ -218,7 +245,9 @@ export default function ManagementDashboard() {
         axios.get(`${API_BASE}/api/maintenance`, authHeaders).catch(() => ({ data: [] })),
         axios.get(`${API_BASE}/api/catalog/services`, authHeaders).catch(() => ({ data: [] })),
         axios.get(`${API_BASE}/api/catalog/parts`, authHeaders).catch(() => ({ data: [] })),
-        axios.get(`${API_BASE}/api/system/upi-settings`, authHeaders).catch(() => ({ data: {} }))
+        axios.get(`${API_BASE}/api/system/upi-settings`, authHeaders).catch(() => ({ data: {} })),
+        axios.get(`${API_BASE}/api/config/public`).catch(() => ({ data: {} })),
+        axios.get(`${API_BASE}/api/wallet_approvals`, authHeaders).catch(() => ({ data: [] }))
       ]);
 
       setVehicles(vehRes.data || []);
@@ -229,15 +258,24 @@ export default function ManagementDashboard() {
       setMaintenanceLogs(mntRes.data || []);
       setCatalogServices(catSvcRes.data || []);
       setCatalogParts(catPrtRes.data || []);
+      setWalletApprovals(wapRes.data || []);
       if (upiRes?.data?.upi_id) {
         setSystemUpiId(upiRes.data.upi_id.trim());
+      }
+      if (pubCfgRes?.data?.weekly_payment_day) {
+        setWeeklyPaymentDay(pubCfgRes.data.weekly_payment_day);
       }
 
       if (usrRes.data?.length > 0) {
         setCreateBookingForm(prev => prev.user_id ? prev : ({ ...prev, user_id: String(usrRes.data[0].id) }));
       }
       if (plnRes.data?.length > 0) {
-        setCreateBookingForm(prev => prev.plan_id ? prev : ({ ...prev, plan_id: String(plnRes.data[0].id) }));
+        const firstPlan = plnRes.data[0];
+        setCreateBookingForm(prev => prev.plan_id ? prev : ({
+          ...prev,
+          plan_id: String(firstPlan.id),
+          security_deposit: String(firstPlan.security_deposit ?? 3500)
+        }));
       }
     } catch (err) {
       console.error('Error loading operations data:', err);
@@ -1049,6 +1087,21 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
   // -------------------------------------------------------------
   // TAB 2: RENT & PAYMENTS CALCULATIONS
   // -------------------------------------------------------------
+  const pendingRentProofsByUser = useMemo(() => {
+    const map = {};
+    (walletApprovals || []).forEach(app => {
+      if ((app.status || '').toLowerCase() !== 'pending') return;
+      const utrUp = (app.utr || '').toUpperCase();
+      // Exclude deposit refund requests & standalone new plan bookings; include rent/due & general UPI proofs
+      if (utrUp.includes('DEPOSIT_REFUND') || utrUp.includes('PLAN_BOOKING')) return;
+      const uid = String(app.user_id || '');
+      if (!uid) return;
+      if (!map[uid]) map[uid] = [];
+      map[uid].push(app);
+    });
+    return map;
+  }, [walletApprovals]);
+
   const activeRentalsList = useMemo(() => {
     return bookings.filter(b => {
       return b.status === 'active' || (b.vehicle_id && b.status !== 'completed' && b.status !== 'cancelled');
@@ -1061,6 +1114,8 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
       const planType = (b.plan_type || '').toLowerCase();
       const isMonthly = planType.includes('monthly');
       const cycleDays = isMonthly ? 30 : 7;
+      const dailyRate = Math.round(planPrice / cycleDays);
+      const explicitDue = parseFloat(b.due_amount || 0);
 
       const now = new Date();
       let isOverdue = false;
@@ -1090,18 +1145,39 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
         }
       }
 
+      if (explicitDue > 0) {
+        isOverdue = true;
+      }
+
+      const effectiveDue = Math.max(calculatedDue, explicitDue, isOverdue ? planPrice : 0);
+      const dueDayShort = b.next_payment_date ? getIstWeekdayName(b.next_payment_date, true) : '';
+      const dueDayFull = b.next_payment_date ? getIstWeekdayName(b.next_payment_date, false) : '';
+      const isCycleAligned = isMonthly || !b.next_payment_date
+        ? true
+        : isAlignedToWeeklyDay(b.next_payment_date, weeklyPaymentDay);
+      const pendingProofs = pendingRentProofsByUser[String(b.user_id || '')] || [];
+
       return {
         ...b,
         vehicle_code: vehicleCode,
         isRentOverdue: isOverdue,
         rentDaysOverdue: daysOverdue,
         rentDaysRemaining: daysRemaining,
-        currentRentDue: calculatedDue > 0 ? calculatedDue : (isOverdue ? planPrice : 0),
+        currentRentDue: calculatedDue > 0 ? Math.max(calculatedDue, explicitDue) : (explicitDue > 0 ? explicitDue : (isOverdue ? planPrice : 0)),
+        effectiveDue,
+        explicitDue,
+        paidTotal: paid,
+        dailyRate,
+        dueDayShort,
+        dueDayFull,
+        isCycleAligned,
+        pendingProofs,
+        hasPendingProof: pendingProofs.length > 0,
         planRate: planPrice,
         isMonthlyPlan: isMonthly
       };
     });
-  }, [bookings, vehicles, getVehicleCode]);
+  }, [bookings, vehicles, getVehicleCode, weeklyPaymentDay, pendingRentProofsByUser]);
 
   const filteredRentals = useMemo(() => {
     return activeRentalsList.filter(r => {
@@ -1118,25 +1194,70 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
       if (rentFilter === 'monthly') return r.isMonthlyPlan;
       if (rentFilter === 'overdue') return r.isRentOverdue;
       if (rentFilter === 'due_soon') return !r.isRentOverdue && r.rentDaysRemaining <= 2;
+      if (rentFilter === 'off_cycle') return !r.isMonthlyPlan && !r.isCycleAligned;
+      if (rentFilter === 'proof_pending') return r.hasPendingProof;
 
       return true;
     });
   }, [activeRentalsList, searchQuery, rentFilter]);
 
   const overdueRentals = activeRentalsList.filter(r => r.isRentOverdue);
-  const totalRentDues = overdueRentals.reduce((sum, r) => sum + (r.currentRentDue || 1600), 0);
+  const offCycleRentals = activeRentalsList.filter(r => !r.isMonthlyPlan && !r.isCycleAligned);
+  const rentalsWithProof = activeRentalsList.filter(r => r.hasPendingProof);
+  const totalRentDues = overdueRentals.reduce((sum, r) => sum + (r.currentRentDue || r.planRate || 1600), 0);
 
-  // Open Rent Payment Modal
-  const handleOpenRentPaymentModal = (rental) => {
+  // Open Rent Payment / Weekly Cycle Adjustment Modal
+  const handleOpenRentPaymentModal = (rental, openMode = 'collect') => {
     setSelectedRentalForPayment(rental);
-    const standardRate = String(rental.planRate || 1600);
-    setRentPaymentForm({
-      amount: standardRate,
-      cycle_count: '1',
-      payment_mode: 'cash',
-      remarks: '',
-      utr_ref: ''
+    const planRate = parseFloat(rental.planRate || 1600);
+    const cycleDays = rental.isMonthlyPlan ? 30 : 7;
+    const anchorDate = rental.next_payment_date || rental.start_time || new Date();
+
+    let defaultTargetDateObj = computeCycleNextDueDate({
+      baseDate: anchorDate,
+      planType: rental.plan_type || 'weekly',
+      weeklyPaymentDay,
+      cyclesCount: 1
     });
+    let defaultRefAmt = Math.round(rental.currentRentDue > planRate ? rental.currentRentDue : planRate);
+
+    if (openMode === 'align' && !rental.isMonthlyPlan && weeklyPaymentDay !== 'rolling') {
+      const targets = getUpcomingWeeklyCycleTargets({
+        weeklyPaymentDay,
+        anchorDateInput: anchorDate,
+        minDateInput: new Date(),
+        count: 2
+      });
+      if (targets.length > 0) {
+        const picked = targets[0];
+        defaultTargetDateObj = new Date(picked.isoNoon);
+        const daysToBill = picked.daysCovered > 0 ? picked.daysCovered : cycleDays;
+        defaultRefAmt = Math.round((planRate / cycleDays) * daysToBill);
+      }
+    }
+
+    const latestProof = rental.pendingProofs?.[0] || null;
+    const defaultDateStr = getIstDateString(defaultTargetDateObj);
+    const defaultAmtStr = openMode === 'proof' && latestProof
+      ? String(Math.round(parseFloat(latestProof.amount || defaultRefAmt)))
+      : String(Math.max(0, defaultRefAmt));
+
+    setRentPaymentForm({
+      cycle_count: '1',
+      target_due_date: defaultDateStr,
+      reference_amount: String(Math.max(0, defaultRefAmt)),
+      round_off_amount: openMode === 'proof' && latestProof
+        ? String(Math.round(parseFloat(latestProof.amount || defaultRefAmt) - defaultRefAmt))
+        : '0',
+      shortfall_handling: 'waive',
+      auto_approve_proofs: true,
+      remarks: openMode === 'proof' && latestProof ? `Verified Rider Proof #${latestProof.id}` : ''
+    });
+    setRentPaymentRows([
+      openMode === 'proof' && latestProof
+        ? { mode: 'upi', amount: defaultAmtStr, remarks: latestProof.utr || `Proof #${latestProof.id}` }
+        : { mode: 'cash', amount: defaultAmtStr, remarks: '' }
+    ]);
     setRentPaymentModalOpen(true);
   };
 
@@ -1145,23 +1266,45 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
     if (!selectedRentalForPayment) return;
 
     const totalPaidAmt = rentPaymentRows.reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0);
-    if (totalPaidAmt <= 0) {
-      alert('Please enter a valid payment amount.');
+    const targetDateStr = rentPaymentForm.target_due_date;
+    const refAmt = Math.max(0, parseFloat(rentPaymentForm.reference_amount) || 0);
+    const diff = Math.round(totalPaidAmt - refAmt);
+    const isCarryForward = diff < 0 && rentPaymentForm.shortfall_handling === 'carry_forward';
+    const carryForwardDue = isCarryForward ? Math.abs(diff) : 0;
+
+    if (totalPaidAmt <= 0 && !targetDateStr) {
+      alert('Please enter a valid payment amount or select a Next Due Date to adjust the cycle.');
       return;
     }
 
     setSubmittingRentPayment(true);
     try {
-      const breakdownStr = rentPaymentRows.map(r => {
-        const modeLabel = r.mode === 'cash' ? 'Cash' : r.mode === 'upi' ? 'UPI' : r.mode === 'credit' ? 'Credit' : 'Deposit';
-        const rem = r.remarks ? ` (${r.remarks})` : '';
-        return `${modeLabel}: ₹${r.amount || 0}${rem}`;
-      }).join(' + ');
+      const breakdownStr = totalPaidAmt > 0
+        ? rentPaymentRows.map(r => {
+            const modeLabel = r.mode === 'cash' ? 'Cash' : r.mode === 'upi' ? 'UPI' : r.mode === 'credit' ? 'Credit' : 'Deposit';
+            const rem = r.remarks ? ` (${r.remarks})` : '';
+            return `${modeLabel}: ₹${r.amount || 0}${rem}`;
+          }).join(' + ')
+        : 'Schedule Adjustment Only (₹0)';
 
-      const combinedRemarks = [rentPaymentForm.remarks, breakdownStr].filter(Boolean).join(' | ');
+      let adjNote = '';
+      if (diff !== 0) {
+        if (isCarryForward) {
+          adjNote = `Partial payment (Pending Balance: ₹${carryForwardDue})`;
+        } else if (diff < 0) {
+          adjNote = `Round-off / Adjusted: -₹${Math.abs(diff)} waived`;
+        } else {
+          adjNote = `Adjusted: +₹${diff}`;
+        }
+      }
+
+      const targetIso = targetDateStr ? istDateStringToNoonIso(targetDateStr) : null;
+      const combinedRemarks = [rentPaymentForm.remarks, adjNote, breakdownStr].filter(Boolean).join(' | ');
       const primaryMode = rentPaymentRows.length === 1 ? rentPaymentRows[0].mode : 'mixed';
+      const approvalIds = (selectedRentalForPayment.pendingProofs || []).map(p => p.id);
+      const shouldAutoApprove = rentPaymentForm.auto_approve_proofs !== false;
 
-      const isOnlyDeposit = rentPaymentRows.length === 1 && rentPaymentRows[0].mode === 'deposit';
+      const isOnlyDeposit = totalPaidAmt > 0 && rentPaymentRows.length === 1 && rentPaymentRows[0].mode === 'deposit';
       if (isOnlyDeposit) {
         const depositBal = parseFloat(selectedRentalForPayment.security_deposit_balance || 0);
         if (depositBal < totalPaidAmt) {
@@ -1174,6 +1317,10 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
           `${API_BASE}/api/bookings/${selectedRentalForPayment.id}/deduct-deposit`,
           {
             amount: totalPaidAmt,
+            next_payment_date: targetIso,
+            carry_forward_due: carryForwardDue,
+            approval_ids: approvalIds,
+            auto_approve_pending: shouldAutoApprove,
             remarks: combinedRemarks
           },
           authHeaders
@@ -1185,7 +1332,8 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
           vehicleId: getVehicleCode(selectedRentalForPayment.vehicle_id),
           amount: totalPaidAmt,
           mode: 'Deposit Deduction',
-          nextDueDate: res.data.newNextDue || new Date(Date.now() + 7 * 86400000).toISOString(),
+          autoApprovedCount: res.data.autoApprovedCount || 0,
+          nextDueDate: res.data.newNextDue || targetIso || computeCycleNextDueDate({ baseDate: selectedRentalForPayment.next_payment_date || new Date(), planType: selectedRentalForPayment.plan_type || 'weekly', weeklyPaymentDay }).toISOString(),
           bookingId: selectedRentalForPayment.id
         });
         setRentPaymentModalOpen(false);
@@ -1196,6 +1344,11 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
             amount: totalPaidAmt,
             payment_mode: primaryMode,
             weeks_count: rentPaymentForm.cycle_count,
+            next_payment_date: targetIso,
+            carry_forward_due: carryForwardDue,
+            approval_ids: approvalIds,
+            auto_approve_pending: shouldAutoApprove,
+            adjustment_note: adjNote || (targetDateStr ? `Cycle set to ${getIstWeekdayName(targetIso, true)}, ${new Date(targetIso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })}` : ''),
             remarks: combinedRemarks
           },
           authHeaders
@@ -1207,7 +1360,8 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
           vehicleId: getVehicleCode(selectedRentalForPayment.vehicle_id),
           amount: totalPaidAmt,
           mode: breakdownStr,
-          nextDueDate: res.data.newNextDue || new Date(Date.now() + 7 * 86400000).toISOString(),
+          autoApprovedCount: res.data.autoApprovedCount || 0,
+          nextDueDate: res.data.newNextDue || targetIso || computeCycleNextDueDate({ baseDate: selectedRentalForPayment.next_payment_date || new Date(), planType: selectedRentalForPayment.plan_type || 'weekly', weeklyPaymentDay, cyclesCount: rentPaymentForm.cycle_count }).toISOString(),
           bookingId: selectedRentalForPayment.id
         });
         setRentPaymentModalOpen(false);
@@ -1487,9 +1641,20 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
     }
   };
 
-  // Open Create Advance Booking Modal (starts fresh with no user selected)
-  const handleOpenCreateBookingModal = () => {
-    const defaultPlanId = plans.length > 0 ? String(plans[0].id) : '';
+  // Open Create Advance / Direct Booking Modal (starts fresh with no user selected)
+  const handleOpenCreateBookingModal = (defaultType = 'pre_booking') => {
+    const mode = typeof defaultType === 'string' ? defaultType : 'pre_booking';
+    const defaultPlan = plans.length > 0 ? plans[0] : null;
+    const defaultPlanId = defaultPlan ? String(defaultPlan.id) : '';
+    const defaultDeposit = defaultPlan?.security_deposit !== undefined && defaultPlan?.security_deposit !== null
+      ? String(defaultPlan.security_deposit)
+      : '3500';
+    const defaultPlanPrice = defaultPlan ? parseFloat(defaultPlan.price || 0) : 1600;
+    const defaultPkgTotal = (parseFloat(defaultDeposit || 0) || 0) + defaultPlanPrice;
+    const defaultVehId = mode === 'direct' ? (availableVehicles[0]?.id || '') : '';
+
+    setCreateBookingEvSearch('');
+    setCreateBookingOnlyAvailable(true);
     setCreateBookingForm({
       user_id: '',
       name: '',
@@ -1497,26 +1662,45 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
       email: '',
       kyc_status: 'verified',
       plan_id: defaultPlanId,
-      booking_type: 'pre_booking',
+      security_deposit: defaultDeposit,
+      booking_type: mode,
+      vehicle_id: defaultVehId,
+      initial_swaps: defaultVehId ? getVehicleSwapCount(defaultVehId) : 0,
       pre_booking_date: getLocalDatetimeString(),
       remarks: ''
     });
     setCreateBookingPaymentRows([
-      { mode: 'cash', amount: '1500', remarks: '' }
+      {
+        mode: 'cash',
+        amount: mode === 'direct' ? String(defaultPkgTotal) : '1500',
+        remarks: ''
+      }
     ]);
     setCreateBookingModalOpen(true);
   };
 
-  // Create Advance Booking
+  // Create Advance or Direct Booking
   const handleCreateAdvanceBookingSubmit = async (e) => {
     e.preventDefault();
     if ((!createBookingForm.user_id && (!createBookingForm.name || !createBookingForm.phone)) || !createBookingForm.plan_id) {
       alert('Please enter rider Full Name, Mobile Number and select a Subscription Plan.');
       return;
     }
+    if (createBookingForm.booking_type === 'direct' && !createBookingForm.vehicle_id) {
+      alert('Please select an EV Scooter to assign for Direct Booking.');
+      return;
+    }
     setSubmittingCreateBooking(true);
     try {
+      const isDirect = createBookingForm.booking_type === 'direct';
       const totalPaid = createBookingPaymentRows.reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0);
+      const selectedPlan = plans.find(p => String(p.id) === String(createBookingForm.plan_id));
+      const targetDeposit = createBookingForm.security_deposit !== '' && !isNaN(parseFloat(createBookingForm.security_deposit))
+        ? Math.max(0, parseFloat(createBookingForm.security_deposit))
+        : (selectedPlan ? parseFloat(selectedPlan.security_deposit ?? 3500) : 3500);
+      const allocatedDeposit = Math.min(targetDeposit, totalPaid);
+      const allocatedCycle = Math.max(0, totalPaid - allocatedDeposit);
+
       const breakdownStr = createBookingPaymentRows.map(r => {
         const modeLabel = r.mode === 'cash' ? 'Cash' : r.mode === 'upi' ? 'UPI' : r.mode === 'credit' ? 'Credit' : 'Deposit';
         const rem = r.remarks ? ` (${r.remarks})` : '';
@@ -1528,14 +1712,30 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
 
       const res = await axios.post(`${API_BASE}/api/bookings/create`, {
         ...createBookingForm,
+        vehicle_id: isDirect ? createBookingForm.vehicle_id : undefined,
         user_name: createBookingForm.name,
         user_phone: createBookingForm.phone,
+        security_deposit: targetDeposit,
         collected_amount: String(totalPaid),
-        deposit_amount: Math.min(3500, totalPaid),
-        cycle_amount: Math.max(0, totalPaid - Math.min(3500, totalPaid)),
+        deposit_amount: allocatedDeposit,
+        cycle_amount: allocatedCycle,
         payment_mode: primaryMode,
         remarks: combinedRemarks
       }, authHeaders);
+
+      const selectedVeh = isDirect ? vehicles.find(v => v.id === createBookingForm.vehicle_id) : null;
+      const vehCode = isDirect ? getVehicleCode(createBookingForm.vehicle_id) : null;
+
+      if (isDirect && createBookingForm.vehicle_id) {
+        recordAssignmentSwaps({
+          vehicleId: createBookingForm.vehicle_id,
+          vehicleCode: vehCode,
+          riderName: createBookingForm.name || '',
+          riderPhone: createBookingForm.phone || '',
+          swapsCount: createBookingForm.initial_swaps !== undefined ? createBookingForm.initial_swaps : 0,
+          note: `Direct EV assignment to ${createBookingForm.name || 'Rider'}`
+        });
+      }
 
       const createdBooking = res.data.booking || {
         id: `ADV-${Date.now().toString().slice(-4)}`,
@@ -1551,17 +1751,28 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
       setCreateBookingModalOpen(false);
       fetchOperationsData();
 
-      // Automatically open downloadable & printable receipt
-      handleOpenInvoiceWindow({
-        ...createdBooking,
-        user_name: createBookingForm.name || createdBooking.user_name,
-        user_phone: createBookingForm.phone || createdBooking.user_phone,
-        total_cost: totalPaid,
-        collected_amount: totalPaid,
-        payment_mode: primaryMode,
-        remarks: combinedRemarks,
-        pre_booking_date: createBookingForm.pre_booking_date
-      });
+      // Automatically open downloadable & printable receipt (Handover invoice for Direct, Advance token receipt for Pre-Booking)
+      handleOpenInvoiceWindow(
+        {
+          ...createdBooking,
+          user_name: createBookingForm.name || createdBooking.user_name,
+          user_phone: createBookingForm.phone || createdBooking.user_phone,
+          vehicle_id: isDirect ? vehCode : createdBooking.vehicle_id,
+          vehicle_name: isDirect ? vehCode : createdBooking.vehicle_name,
+          vehicle_model: isDirect ? (selectedVeh?.model || 'LT Commercial EV') : createdBooking.vehicle_model,
+          location: isDirect ? (selectedVeh?.location || 'Rukanpura Stand') : createdBooking.location,
+          plan_name: selectedPlan?.name || createdBooking.plan_name || 'Weekly Commercial Rental',
+          total_cost: totalPaid,
+          collected_amount: totalPaid,
+          advance_paid: isDirect ? 0 : totalPaid,
+          handover_amount: isDirect ? totalPaid : 0,
+          payment_mode: primaryMode,
+          remarks: combinedRemarks,
+          pre_booking_date: createBookingForm.pre_booking_date,
+          assignment_date: isDirect ? createBookingForm.pre_booking_date : undefined
+        },
+        isDirect ? 'booking_confirm' : undefined
+      );
     } catch (err) {
       alert('Error creating booking: ' + (err.response?.data?.error || err.message));
     } finally {
@@ -1569,7 +1780,7 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
     }
   };
 
-  const renderPaymentRowsBuilder = (rows, setRows, targetTotal = null) => {
+  const renderPaymentRowsBuilder = (rows, setRows, targetTotal = null, allowDeposit = false) => {
     const totalEntered = rows.reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0);
     const hasUpi = rows.some(r => r.mode === 'upi');
     const totalUpiAmount = rows.filter(r => r.mode === 'upi').reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0);
@@ -1619,11 +1830,13 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                 <option value="cash">Cash</option>
                 <option value="upi">UPI / QR</option>
                 <option value="credit">Credit / Udhar</option>
+                {allowDeposit && <option value="deposit">Security Deposit</option>}
               </select>
 
               {/* Amount */}
               <input
                 type="number"
+                min="0"
                 placeholder="Amount ₹"
                 value={row.amount}
                 onChange={(e) => handleRowChange(idx, 'amount', e.target.value)}
@@ -1743,6 +1956,12 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
           >
             <DollarSign size={16} color={activeTab === 'rent' ? '#0284c7' : '#64748b'} />
             <span>2. Rent & Payments</span>
+            {rentalsWithProof.length > 0 && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', background: '#fef3c7', color: '#b45309', padding: '1px 6px', borderRadius: '4px', fontWeight: '700', border: '1px solid #fde68a' }}>
+                <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#d97706', display: 'inline-block' }} />
+                {rentalsWithProof.length} Proof
+              </span>
+            )}
             {overdueRentals.length > 0 && (
               <span style={{ fontSize: '11px', background: '#fee2e2', color: '#dc2626', padding: '1px 6px', borderRadius: '4px', fontWeight: '700' }}>
                 {overdueRentals.length} Due
@@ -3667,8 +3886,10 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
               {[
                 { id: 'all', label: `All Rentals (${activeRentalsList.length})` },
+                { id: 'proof_pending', label: `Proof Uploaded (${rentalsWithProof.length})`, hasDot: rentalsWithProof.length > 0 },
                 { id: 'weekly', label: 'Weekly Plans' },
                 { id: 'monthly', label: 'Monthly Plans' },
+                { id: 'off_cycle', label: `Off-Cycle (${offCycleRentals.length})` },
                 { id: 'overdue', label: `Overdue Dues (${overdueRentals.length})` },
                 { id: 'due_soon', label: 'Due Within 48h' },
               ].map(f => (
@@ -3676,22 +3897,28 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                   key={f.id}
                   onClick={() => setRentFilter(f.id)}
                   style={{
-                    background: rentFilter === f.id ? '#0f172a' : '#f8fafc',
-                    color: rentFilter === f.id ? 'white' : '#475569',
-                    border: '1px solid #e2e8f0',
+                    background: rentFilter === f.id ? (f.id === 'off_cycle' || f.id === 'proof_pending' ? '#b45309' : '#0f172a') : (f.id === 'proof_pending' && f.hasDot ? '#fffbeb' : '#f8fafc'),
+                    color: rentFilter === f.id ? 'white' : ((f.id === 'off_cycle' && offCycleRentals.length > 0) || f.hasDot ? '#b45309' : '#475569'),
+                    border: (f.id === 'off_cycle' && offCycleRentals.length > 0) || f.hasDot ? '1px solid #fde68a' : '1px solid #e2e8f0',
                     padding: '5px 12px',
                     borderRadius: '6px',
                     fontSize: '12px',
-                    fontWeight: '500',
-                    cursor: 'pointer'
+                    fontWeight: '600',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px'
                   }}
                 >
+                  {f.hasDot && (
+                    <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: rentFilter === f.id ? '#fef08a' : '#d97706', display: 'inline-block' }} />
+                  )}
                   {f.label}
                 </button>
               ))}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
               <div style={{ position: 'relative', width: '220px' }}>
                 <Search size={14} color="#94a3b8" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
                 <input
@@ -3710,20 +3937,24 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                 />
               </div>
 
-              <div style={{ fontSize: '12px', color: '#64748b' }}>
-                Total Overdue: <strong style={{ color: '#dc2626' }}>₹{totalRentDues.toLocaleString('en-IN')}</strong>
+              <div style={{ fontSize: '12px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <span style={{ background: '#fef3c7', color: '#b45309', padding: '4px 10px', borderRadius: '6px', fontWeight: '700', border: '1px solid #fde68a' }}>
+                  📅 Weekly Day: {getWeeklyPaymentDayName(weeklyPaymentDay)}
+                </span>
+                <span>Total Overdue: <strong style={{ color: '#dc2626' }}>₹{totalRentDues.toLocaleString('en-IN')}</strong></span>
               </div>
             </div>
           </div>
 
+          <div className="mgmt-rent-table-wrapper">
           <div className="mgmt-table-scroll">
-            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px', minWidth: '700px' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px', minWidth: '820px' }}>
             <thead>
               <tr style={{ borderBottom: '1px solid #e2e8f0', background: '#f8fafc', color: '#64748b', fontSize: '12px', fontWeight: '600' }}>
                 <th style={{ padding: '12px 16px' }}>Rider / Phone</th>
                 <th style={{ padding: '12px 16px' }}>Assigned EV</th>
-                <th style={{ padding: '12px 16px' }}>Plan Rate</th>
-                <th style={{ padding: '12px 16px' }}>Next Due</th>
+                <th style={{ padding: '12px 16px' }}>Plan & Payment Value</th>
+                <th style={{ padding: '12px 16px' }}>Payment Day & Cycle</th>
                 <th style={{ padding: '12px 16px' }}>Status</th>
                 <th style={{ padding: '12px 16px' }}>Deposit Bal</th>
                 <th style={{ padding: '12px 16px', textAlign: 'right' }}>Actions</th>
@@ -3732,46 +3963,122 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
             <tbody>
               {filteredRentals.map(rental => {
                 const depositBal = parseFloat(rental.security_deposit_balance || 0);
+                const targetDayName = getWeeklyPaymentDayName(weeklyPaymentDay);
+                const shortTargetDay = targetDayName.slice(0, 3);
+                const formattedDueDate = rental.next_payment_date
+                  ? new Date(rental.next_payment_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
+                  : 'Not Set';
 
                 return (
                   <tr key={rental.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
                     <td style={{ padding: '12px 16px' }}>
-                      <div style={{ fontWeight: '600', color: '#0f172a' }}>{rental.user_name || 'Rider'}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        {rental.hasPendingProof && (
+                          <span
+                            title="Rider uploaded payment proof awaiting approval"
+                            style={{ width: '9px', height: '9px', borderRadius: '50%', background: '#d97706', boxShadow: '0 0 0 3px #fef3c7', flexShrink: 0, display: 'inline-block' }}
+                          />
+                        )}
+                        <div style={{ fontWeight: '700', color: '#0f172a' }}>{rental.user_name || 'Rider'}</div>
+                      </div>
                       <div style={{ fontSize: '12px', color: '#64748b' }}>{rental.user_phone || 'No phone'}</div>
+                      {rental.hasPendingProof && (() => {
+                        const latestP = rental.pendingProofs[0];
+                        return (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '4px', background: '#fffbeb', border: '1px solid #fde68a', color: '#b45309', padding: '2px 7px', borderRadius: '5px', fontSize: '10.5px', fontWeight: '700' }}>
+                            <span>Proof ₹{parseFloat(latestP.amount || 0).toLocaleString('en-IN')}</span>
+                            <button
+                              type="button"
+                              onClick={() => setRentProofLightbox({ open: true, proof: latestP, rental })}
+                              style={{ background: '#fef3c7', border: '1px solid #f59e0b', color: '#92400e', borderRadius: '4px', padding: '1px 5px', fontSize: '10px', fontWeight: '700', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                            >
+                              <Eye size={10} /> View Proof
+                            </button>
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td style={{ padding: '12px 16px' }}>
-                      <span style={{ fontWeight: '700', color: '#0284c7', fontSize: '13px' }}>
+                      <span style={{ fontWeight: '700', color: '#0284c7', fontSize: '13px', background: '#f0f9ff', padding: '3px 8px', borderRadius: '5px', border: '1px solid #bae6fd' }}>
                         {rental.vehicle_code || getVehicleCode(rental.vehicle_id) || 'Unassigned'}
                       </span>
                     </td>
                     <td style={{ padding: '12px 16px' }}>
-                      <div style={{ fontWeight: '600' }}>₹{rental.planRate.toLocaleString('en-IN')}</div>
-                      <div style={{ fontSize: '11px', color: '#64748b' }}>{rental.isMonthlyPlan ? 'Monthly' : 'Weekly'}</div>
+                      <div style={{ fontWeight: '700', color: '#0f172a' }}>
+                        ₹{rental.planRate.toLocaleString('en-IN')}{' '}
+                        <span style={{ fontSize: '11px', fontWeight: '500', color: '#64748b' }}>
+                          / {rental.isMonthlyPlan ? 'Mo' : 'Wk'} (~₹{rental.dailyRate}/d)
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '11px', color: '#0369a1', fontWeight: '600', marginTop: '2px' }}>
+                        Paid Total: ₹{(rental.paidTotal || 0).toLocaleString('en-IN')}
+                      </div>
                     </td>
                     <td style={{ padding: '12px 16px' }}>
-                      <div>{rental.next_payment_date ? new Date(rental.next_payment_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : 'Due'}</div>
-                      <div style={{ fontSize: '11px', color: rental.isRentOverdue ? '#dc2626' : '#16a34a' }}>
-                        {rental.isRentOverdue ? `${rental.rentDaysOverdue}d overdue` : `${rental.rentDaysRemaining}d left`}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: '700', color: '#0f172a' }}>
+                          {rental.dueDayShort ? `${rental.dueDayShort}, ` : ''}{formattedDueDate}
+                        </span>
+                        {!rental.isMonthlyPlan && weeklyPaymentDay !== 'rolling' && (
+                          rental.isCycleAligned ? (
+                            <span style={{ fontSize: '10px', fontWeight: '700', background: '#dcfce7', color: '#15803d', padding: '2px 6px', borderRadius: '4px' }}>
+                              ✓ {shortTargetDay} Cycle
+                            </span>
+                          ) : (
+                            <span style={{ fontSize: '10px', fontWeight: '700', background: '#fef3c7', color: '#b45309', padding: '2px 6px', borderRadius: '4px', border: '1px solid #fde68a' }}>
+                              Off-Cycle → {shortTargetDay}
+                            </span>
+                          )
+                        )}
+                      </div>
+                      <div style={{ fontSize: '11px', color: rental.isRentOverdue ? '#dc2626' : '#16a34a', marginTop: '2px' }}>
+                        {rental.isRentOverdue ? `${rental.rentDaysOverdue}d overdue` : `${rental.rentDaysRemaining}d left`} • Target: {targetDayName}
                       </div>
                     </td>
                     <td style={{ padding: '12px 16px' }}>
                       {rental.isRentOverdue ? (
-                        <span style={{ background: '#fee2e2', color: '#dc2626', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: '600' }}>
-                          Due: ₹{rental.currentRentDue}
-                        </span>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', alignItems: 'flex-start' }}>
+                          <span style={{ background: '#fee2e2', color: '#dc2626', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: '700' }}>
+                            Due: ₹{rental.currentRentDue.toLocaleString('en-IN')}
+                          </span>
+                          {rental.explicitDue > 0 && (
+                            <span style={{ fontSize: '10px', color: '#b45309', fontWeight: '600' }}>
+                              Includes ₹{rental.explicitDue.toLocaleString('en-IN')} partial bal
+                            </span>
+                          )}
+                        </div>
                       ) : (
-                        <span style={{ background: '#dcfce7', color: '#16a34a', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: '600' }}>
+                        <span style={{ background: '#dcfce7', color: '#16a34a', padding: '2px 8px', borderRadius: '4px', fontSize: '11px', fontWeight: '700' }}>
                           Current
                         </span>
                       )}
                     </td>
-                    <td style={{ padding: '12px 16px' }}>
+                    <td style={{ padding: '12px 16px', fontWeight: '600', color: '#334155' }}>
                       ₹{depositBal.toLocaleString('en-IN')}
                     </td>
                     <td style={{ padding: '12px 16px', textAlign: 'right' }}>
                       <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end', alignItems: 'center' }}>
                         <button
-                          onClick={() => handleOpenRentPaymentModal(rental)}
+                          type="button"
+                          onClick={() => handleOpenRentPaymentModal(rental, 'align')}
+                          title="Align to Weekly Payment Day & Round-off"
+                          style={{
+                            background: !rental.isMonthlyPlan && !rental.isCycleAligned ? '#fef3c7' : '#f8fafc',
+                            color: !rental.isMonthlyPlan && !rental.isCycleAligned ? '#b45309' : '#475569',
+                            border: !rental.isMonthlyPlan && !rental.isCycleAligned ? '1px solid #f59e0b' : '1px solid #cbd5e1',
+                            padding: '6px 10px',
+                            borderRadius: '6px',
+                            fontSize: '12px',
+                            fontWeight: '600',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          Adjust Cycle
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenRentPaymentModal(rental, 'collect')}
                           style={{
                             background: rental.isRentOverdue ? '#dc2626' : '#0284c7',
                             color: 'white',
@@ -3780,7 +4087,8 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                             borderRadius: '6px',
                             fontSize: '12px',
                             fontWeight: '600',
-                            cursor: 'pointer'
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap'
                           }}
                         >
                           Collect Rent
@@ -3790,9 +4098,141 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                   </tr>
                 );
               })}
+              {filteredRentals.length === 0 && (
+                <tr>
+                  <td colSpan={7} style={{ padding: '32px', textAlign: 'center', color: '#94a3b8' }}>
+                    No rentals match the selected filter.
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
-        </div>
+          </div>
+          </div>
+
+          {/* Mobile Touch Cards for Rent Management */}
+          <div className="mgmt-rent-mobile-cards">
+            {filteredRentals.length === 0 ? (
+              <div style={{ padding: '24px', textAlign: 'center', color: '#94a3b8', fontSize: '13px' }}>
+                No rentals match the selected filter.
+              </div>
+            ) : (
+              filteredRentals.map(rental => {
+                const depositBal = parseFloat(rental.security_deposit_balance || 0);
+                const targetDayName = getWeeklyPaymentDayName(weeklyPaymentDay);
+                const shortTargetDay = targetDayName.slice(0, 3);
+                const formattedDueDate = rental.next_payment_date
+                  ? new Date(rental.next_payment_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
+                  : 'Not Set';
+
+                return (
+                  <div key={rental.id} className="mgmt-mobile-service-card">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '8px', gap: '8px' }}>
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          {rental.hasPendingProof && (
+                            <span style={{ width: '9px', height: '9px', borderRadius: '50%', background: '#d97706', boxShadow: '0 0 0 3px #fef3c7', display: 'inline-block', flexShrink: 0 }} />
+                          )}
+                          <div style={{ fontWeight: '800', fontSize: '14px', color: '#0f172a' }}>{rental.user_name || 'Rider'}</div>
+                        </div>
+                        <div style={{ fontSize: '12px', color: '#64748b' }}>
+                          {rental.user_phone || 'No phone'} • <strong style={{ color: '#0284c7' }}>{rental.vehicle_code || getVehicleCode(rental.vehicle_id) || 'EV'}</strong>
+                        </div>
+                      </div>
+                      {rental.isRentOverdue ? (
+                        <span style={{ background: '#fee2e2', color: '#dc2626', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: '700' }}>
+                          Due ₹{rental.currentRentDue.toLocaleString('en-IN')}
+                        </span>
+                      ) : (
+                        <span style={{ background: '#dcfce7', color: '#16a34a', padding: '3px 8px', borderRadius: '6px', fontSize: '11px', fontWeight: '700' }}>
+                          Current
+                        </span>
+                      )}
+                    </div>
+
+                    {rental.hasPendingProof && (() => {
+                      const latestP = rental.pendingProofs[0];
+                      return (
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', background: '#fffbeb', border: '1px solid #fde68a', padding: '7px 10px', borderRadius: '7px', marginBottom: '8px', fontSize: '11.5px' }}>
+                          <div style={{ color: '#92400e', fontWeight: '700' }}>
+                            🟡 Proof Uploaded: ₹{parseFloat(latestP.amount || 0).toLocaleString('en-IN')}
+                            {rental.pendingProofs.length > 1 ? ` (+${rental.pendingProofs.length - 1} more)` : ''}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setRentProofLightbox({ open: true, proof: latestP, rental })}
+                            style={{ background: 'white', border: '1px solid #f59e0b', color: '#b45309', borderRadius: '5px', padding: '4px 8px', fontSize: '11px', fontWeight: '700', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                          >
+                            <Eye size={12} /> View Proof
+                          </button>
+                        </div>
+                      );
+                    })()}
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', border: '1px solid #e2e8f0', fontSize: '11.5px', marginBottom: '10px' }}>
+                      <div>
+                        <div style={{ color: '#64748b', fontSize: '10.5px' }}>Payment Day</div>
+                        <div style={{ fontWeight: '700', color: '#0f172a' }}>
+                          {rental.dueDayShort ? `${rental.dueDayShort}, ` : ''}{formattedDueDate}
+                        </div>
+                        <div style={{ fontSize: '10px', fontWeight: '700', color: rental.isCycleAligned ? '#15803d' : '#b45309' }}>
+                          {!rental.isMonthlyPlan && weeklyPaymentDay !== 'rolling'
+                            ? (rental.isCycleAligned ? `✓ Every ${shortTargetDay}` : `⚠️ Shift → ${shortTargetDay}`)
+                            : targetDayName}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: '#64748b', fontSize: '10.5px' }}>Plan & Paid Value</div>
+                        <div style={{ fontWeight: '700', color: '#0f172a' }}>
+                          ₹{rental.planRate.toLocaleString('en-IN')}/{rental.isMonthlyPlan ? 'mo' : 'wk'} (~₹{rental.dailyRate}/d)
+                        </div>
+                        <div style={{ fontSize: '10.5px', color: '#0369a1', fontWeight: '600' }}>
+                          Paid: ₹{(rental.paidTotal || 0).toLocaleString('en-IN')} • Dep: ₹{depositBal.toLocaleString('en-IN')}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenRentPaymentModal(rental, 'align')}
+                        style={{
+                          flex: 1,
+                          background: !rental.isMonthlyPlan && !rental.isCycleAligned ? '#fef3c7' : '#f1f5f9',
+                          color: !rental.isMonthlyPlan && !rental.isCycleAligned ? '#b45309' : '#334155',
+                          border: !rental.isMonthlyPlan && !rental.isCycleAligned ? '1px solid #f59e0b' : '1px solid #cbd5e1',
+                          padding: '8px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          fontWeight: '700',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Adjust Cycle
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenRentPaymentModal(rental, 'collect')}
+                        style={{
+                          flex: 1.3,
+                          background: rental.isRentOverdue ? '#dc2626' : '#0284c7',
+                          color: 'white',
+                          border: 'none',
+                          padding: '8px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          fontWeight: '700',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Collect Rent
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
 
@@ -3854,12 +4294,20 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                     }}
                   />
                 </div>
-                <button
-                  onClick={handleOpenCreateBookingModal}
-                  style={{ background: '#0284c7', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '6px', fontSize: '12px', fontWeight: '600', cursor: 'pointer', whiteSpace: 'nowrap' }}
-                >
-                  + New Booking
-                </button>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    onClick={() => handleOpenCreateBookingModal('direct')}
+                    style={{ background: '#059669', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '6px', fontSize: '12px', fontWeight: '700', cursor: 'pointer', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    <Zap size={13} /> Direct Assign EV
+                  </button>
+                  <button
+                    onClick={() => handleOpenCreateBookingModal('pre_booking')}
+                    style={{ background: '#0284c7', color: 'white', border: 'none', padding: '6px 12px', borderRadius: '6px', fontSize: '12px', fontWeight: '600', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                  >
+                    + Pre-Booking
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -4086,103 +4534,491 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
       )}
 
       {/* ============================================================ */}
-      {/* MODAL: COLLECT RENT PAYMENT */}
+      {/* MODAL: COLLECT RENT PAYMENT & WEEKLY CYCLE ADJUSTMENT */}
       {/* ============================================================ */}
-      {rentPaymentModalOpen && selectedRentalForPayment && (
-        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: '16px' }}>
-          <div style={{ background: 'white', width: '100%', maxWidth: '440px', borderRadius: '10px', overflow: 'hidden' }}>
-            <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      {rentPaymentModalOpen && selectedRentalForPayment && (() => {
+        const rental = selectedRentalForPayment;
+        const planRate = parseFloat(rental.planRate || 1600);
+        const cycleDays = rental.isMonthlyPlan ? 30 : 7;
+        const dailyRate = Math.round(planRate / cycleDays);
+        const anchorDate = rental.next_payment_date || rental.start_time || new Date();
+        const targetDayName = getWeeklyPaymentDayName(weeklyPaymentDay);
+        const shortTargetDay = targetDayName.slice(0, 3);
+        const weeklyTargets = !rental.isMonthlyPlan
+          ? getUpcomingWeeklyCycleTargets({
+              weeklyPaymentDay,
+              anchorDateInput: anchorDate,
+              minDateInput: new Date(),
+              count: 2
+            })
+          : [];
+
+        const selectedTargetDateStr = rentPaymentForm.target_due_date;
+        const selectedTargetWeekday = selectedTargetDateStr ? getIstWeekdayName(`${selectedTargetDateStr}T12:00:00+05:30`, false) : '';
+        const selectedTargetShort = selectedTargetDateStr ? getIstWeekdayName(`${selectedTargetDateStr}T12:00:00+05:30`, true) : '';
+        const selectedTargetAligned = selectedTargetDateStr
+          ? isAlignedToWeeklyDay(`${selectedTargetDateStr}T12:00:00+05:30`, weeklyPaymentDay)
+          : false;
+        const daysCovered = selectedTargetDateStr
+          ? Math.max(0, istCalendarDaysDiff(anchorDate, `${selectedTargetDateStr}T12:00:00+05:30`))
+          : 0;
+
+        const refAmount = Math.max(0, parseFloat(rentPaymentForm.reference_amount) || 0);
+        const totalEntered = rentPaymentRows.reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0);
+        const roundDiff = Math.round(totalEntered - refAmount);
+        const shortfall = Math.max(0, refAmount - totalEntered);
+
+        const applyPaymentAmount = (newFinalAmount, newRefAmount = refAmount) => {
+          const safeFinal = Math.max(0, Math.round(newFinalAmount));
+          setRentPaymentForm(prev => ({
+            ...prev,
+            reference_amount: String(Math.max(0, Math.round(newRefAmount))),
+            round_off_amount: String(Math.round(safeFinal - newRefAmount))
+          }));
+          setRentPaymentRows(prev => {
+            const firstMode = prev[0]?.mode || 'cash';
+            const firstRem = prev[0]?.remarks || '';
+            return [{ mode: firstMode, amount: String(safeFinal), remarks: firstRem }];
+          });
+        };
+
+        const handleSelectDateChange = (dateStr) => {
+          if (!dateStr) {
+            setRentPaymentForm(prev => ({ ...prev, target_due_date: '' }));
+            return;
+          }
+          const dDiff = Math.max(0, istCalendarDaysDiff(anchorDate, `${dateStr}T12:00:00+05:30`));
+          const suggestedAmt = dDiff > 0 ? Math.round((planRate / cycleDays) * dDiff) : 0;
+          setRentPaymentForm(prev => ({
+            ...prev,
+            target_due_date: dateStr,
+            cycle_count: String(Math.max(1, Math.round(dDiff / cycleDays))),
+            reference_amount: String(suggestedAmt),
+            round_off_amount: '0'
+          }));
+          setRentPaymentRows(prev => [{ mode: prev[0]?.mode || 'cash', amount: String(suggestedAmt), remarks: prev[0]?.remarks || '' }]);
+        };
+
+        const currentDueLabel = rental.next_payment_date
+          ? `${rental.dueDayShort || getIstWeekdayName(rental.next_payment_date, true)}, ${new Date(rental.next_payment_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })}`
+          : 'Not Set';
+
+        return (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: '12px' }}>
+          <div style={{ background: 'white', width: '100%', maxWidth: '520px', maxHeight: '92vh', overflowY: 'auto', borderRadius: '12px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', position: 'sticky', top: 0, background: 'white', zIndex: 2 }}>
               <div>
                 <h3 style={{ margin: 0, fontSize: '16px', fontWeight: '700', color: '#0f172a' }}>
-                  Collect Rent Payment
+                  Collect Rent & Adjust Weekly Cycle
                 </h3>
                 <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
-                  {selectedRentalForPayment.user_name} • <strong style={{ color: '#0369a1' }}>{selectedRentalForPayment.vehicle_code || getVehicleCode(selectedRentalForPayment.vehicle_id)}</strong>
+                  {rental.user_name} • <strong style={{ color: '#0369a1' }}>{rental.vehicle_code || getVehicleCode(rental.vehicle_id)}</strong>
                 </div>
               </div>
-              <button onClick={() => setRentPaymentModalOpen(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}>
+              <button type="button" onClick={() => setRentPaymentModalOpen(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#94a3b8' }}>
                 <X size={18} />
               </button>
             </div>
 
-            <form onSubmit={handleSubmitRentPayment} style={{ padding: '20px' }}>
-              
-              <div style={{ marginBottom: '14px' }}>
-                <label style={{ display: 'block', fontSize: '12px', fontWeight: '600', color: '#475569', marginBottom: '6px' }}>
-                  Select Rental Cycle Preset
+            <form onSubmit={handleSubmitRentPayment} style={{ padding: '18px 20px' }}>
+              {/* Rider Cycle & Payment Info Strip */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '10px 12px', marginBottom: '14px', fontSize: '12px' }}>
+                <div>
+                  <div style={{ color: '#64748b', fontSize: '10.5px', fontWeight: '600' }}>PLAN RATE & PAID VALUE</div>
+                  <div style={{ fontWeight: '700', color: '#0f172a' }}>
+                    ₹{planRate.toLocaleString('en-IN')}/{rental.isMonthlyPlan ? 'mo' : 'wk'} (~₹{dailyRate}/day)
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#0369a1', fontWeight: '600' }}>
+                    Total Paid: ₹{(rental.paidTotal || 0).toLocaleString('en-IN')}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ color: '#64748b', fontSize: '10.5px', fontWeight: '600' }}>CURRENT DUE / TARGET DAY</div>
+                  <div style={{ fontWeight: '700', color: '#0f172a' }}>{currentDueLabel}</div>
+                  <div style={{ fontSize: '11px', fontWeight: '700', color: rental.isCycleAligned ? '#15803d' : '#b45309' }}>
+                    Admin Day: {targetDayName} {rental.isCycleAligned ? '✓' : '(Off-Cycle)'}
+                  </div>
+                </div>
+              </div>
+
+              {/* Uploaded Payment Proof(s) Waiting Approval */}
+              {rental.pendingProofs && rental.pendingProofs.length > 0 && (
+                <div style={{ background: '#fffbeb', border: '1px solid #f59e0b', borderRadius: '8px', padding: '10px 12px', marginBottom: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '6px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: '800', color: '#92400e', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                      <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#d97706', display: 'inline-block' }} />
+                      Uploaded Rider Payment Proof ({rental.pendingProofs.length})
+                    </span>
+                    <span style={{ fontSize: '10.5px', fontWeight: '700', color: '#b45309', background: '#fef3c7', padding: '2px 6px', borderRadius: '4px' }}>
+                      Pending Admin Approval
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '8px' }}>
+                    {rental.pendingProofs.map(proof => {
+                      const proofAmt = Math.round(parseFloat(proof.amount || 0));
+                      return (
+                        <div key={proof.id} style={{ background: 'white', border: '1px solid #fde68a', borderRadius: '6px', padding: '7px 9px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <div style={{ fontSize: '11.5px', minWidth: '160px', flex: 1 }}>
+                            <div style={{ fontWeight: '800', color: '#0f172a' }}>
+                              ₹{proofAmt.toLocaleString('en-IN')} • <span style={{ fontSize: '10.5px', color: '#64748b', fontFamily: 'monospace' }}>#{proof.id}</span>
+                            </div>
+                            <div style={{ fontSize: '10.5px', color: '#475569', wordBreak: 'break-word' }}>
+                              {proof.utr || 'UPI / QR Proof'} • {new Date(proof.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
+                            <button
+                              type="button"
+                              onClick={() => setRentProofLightbox({ open: true, proof, rental })}
+                              style={{ padding: '4px 8px', borderRadius: '5px', border: '1px solid #cbd5e1', background: '#f8fafc', color: '#0284c7', fontSize: '11px', fontWeight: '700', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                            >
+                              <Eye size={12} /> Proof
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRentPaymentRows([{ mode: 'upi', amount: String(proofAmt), remarks: proof.utr || `Proof #${proof.id}` }]);
+                                setRentPaymentForm(prev => ({
+                                  ...prev,
+                                  round_off_amount: String(Math.round(proofAmt - refAmount)),
+                                  remarks: prev.remarks || `Verified Proof #${proof.id}`
+                                }));
+                              }}
+                              style={{ padding: '4px 8px', borderRadius: '5px', border: 'none', background: '#059669', color: 'white', fontSize: '11px', fontWeight: '700', cursor: 'pointer' }}
+                            >
+                              Use ₹{proofAmt.toLocaleString('en-IN')} UPI
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '11.5px', fontWeight: '700', color: '#78350f', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={rentPaymentForm.auto_approve_proofs !== false}
+                      onChange={(e) => setRentPaymentForm(prev => ({ ...prev, auto_approve_proofs: e.target.checked }))}
+                      style={{ accentColor: '#059669', width: '14px', height: '14px' }}
+                    />
+                    Auto-approve {rental.pendingProofs.length} uploaded proof(s) in Admin Panel on confirm
+                  </label>
+                </div>
+              )}
+
+              {/* Standard Cycle Presets */}
+              <div style={{ marginBottom: '12px' }}>
+                <label style={{ display: 'block', fontSize: '12px', fontWeight: '700', color: '#334155', marginBottom: '6px' }}>
+                  Standard Cycle Presets
                 </label>
-                <div style={{ display: 'flex', gap: '6px', marginBottom: '8px' }}>
-                  {selectedRentalForPayment.isMonthlyPlan ? (
-                    ['6500', '13000'].map(amt => (
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {(rental.isMonthlyPlan ? [1, 2] : [1, 2, 3]).map(cycles => {
+                    const presetAmt = Math.round(planRate * cycles);
+                    const targetDt = computeCycleNextDueDate({
+                      baseDate: anchorDate,
+                      planType: rental.plan_type || 'weekly',
+                      weeklyPaymentDay,
+                      cyclesCount: cycles
+                    });
+                    const targetStr = getIstDateString(targetDt);
+                    const isSelected = rentPaymentForm.target_due_date === targetStr && Math.round(refAmount) === presetAmt;
+                    return (
                       <button
-                        key={amt}
+                        key={cycles}
                         type="button"
                         onClick={() => {
-                          setRentPaymentForm(prev => ({ ...prev, cycle_count: String(parseInt(amt)/6500) }));
-                          setRentPaymentRows([{ mode: 'cash', amount: amt, remarks: '' }]);
+                          setRentPaymentForm(prev => ({
+                            ...prev,
+                            cycle_count: String(cycles),
+                            target_due_date: targetStr,
+                            reference_amount: String(presetAmt),
+                            round_off_amount: '0'
+                          }));
+                          applyPaymentAmount(presetAmt, presetAmt);
                         }}
                         style={{
-                          flex: 1, padding: '7px', borderRadius: '4px',
-                          border: rentPaymentRows[0]?.amount === amt ? '2px solid #0284c7' : '1px solid #cbd5e1',
-                          background: rentPaymentRows[0]?.amount === amt ? '#f0f9ff' : 'white',
-                          fontWeight: '600', fontSize: '12px', cursor: 'pointer'
+                          flex: 1,
+                          minWidth: '90px',
+                          padding: '7px 8px',
+                          borderRadius: '6px',
+                          border: isSelected ? '2px solid #0284c7' : '1px solid #cbd5e1',
+                          background: isSelected ? '#f0f9ff' : 'white',
+                          fontWeight: '700',
+                          fontSize: '12px',
+                          cursor: 'pointer'
                         }}
                       >
-                        ₹{amt} ({parseInt(amt)/6500} Mo)
+                        ₹{presetAmt.toLocaleString('en-IN')} ({cycles} {rental.isMonthlyPlan ? 'Mo' : 'Wk'})
                       </button>
-                    ))
-                  ) : (
-                    ['1600', '3200', '4800'].map(amt => (
-                      <button
-                        key={amt}
-                        type="button"
-                        onClick={() => {
-                          setRentPaymentForm(prev => ({ ...prev, cycle_count: String(parseInt(amt)/1600) }));
-                          setRentPaymentRows([{ mode: 'cash', amount: amt, remarks: '' }]);
-                        }}
-                        style={{
-                          flex: 1, padding: '7px', borderRadius: '4px',
-                          border: rentPaymentRows[0]?.amount === amt ? '2px solid #0284c7' : '1px solid #cbd5e1',
-                          background: rentPaymentRows[0]?.amount === amt ? '#f0f9ff' : 'white',
-                          fontWeight: '600', fontSize: '12px', cursor: 'pointer'
-                        }}
-                      >
-                        ₹{amt} ({parseInt(amt)/1600} Wk)
-                      </button>
-                    ))
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Align to Weekly Day Presets */}
+              {!rental.isMonthlyPlan && weeklyPaymentDay !== 'rolling' && weeklyTargets.length > 0 && (
+                <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '10px 12px', marginBottom: '12px' }}>
+                  <div style={{ fontSize: '11.5px', fontWeight: '800', color: '#92400e', marginBottom: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>📅 Align Cycle to {targetDayName} (Pro-Rata)</span>
+                    <span style={{ fontSize: '10.5px', fontWeight: '600' }}>~₹{dailyRate}/day</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {weeklyTargets.map((t, idx) => {
+                      const proAmt = t.daysCovered > 0 ? Math.round((planRate / 7) * t.daysCovered) : 0;
+                      const isPicked = rentPaymentForm.target_due_date === t.dateStr && Math.round(refAmount) === proAmt;
+                      return (
+                        <button
+                          key={t.dateStr}
+                          type="button"
+                          onClick={() => {
+                            setRentPaymentForm(prev => ({
+                              ...prev,
+                              cycle_count: '1',
+                              target_due_date: t.dateStr,
+                              reference_amount: String(proAmt),
+                              round_off_amount: '0'
+                            }));
+                            applyPaymentAmount(proAmt, proAmt);
+                          }}
+                          style={{
+                            flex: 1,
+                            minWidth: '130px',
+                            padding: '6px 8px',
+                            borderRadius: '6px',
+                            border: isPicked ? '2px solid #d97706' : '1px solid #fcd34d',
+                            background: isPicked ? '#fef3c7' : 'white',
+                            color: '#78350f',
+                            fontSize: '11.5px',
+                            fontWeight: '700',
+                            cursor: 'pointer',
+                            textAlign: 'left'
+                          }}
+                        >
+                          <div>{idx === 0 ? `Next ${shortTargetDay}` : `${shortTargetDay} +1 Wk`} ({t.shortDateLabel})</div>
+                          <div style={{ fontSize: '10.5px', fontWeight: '600', color: '#b45309' }}>
+                            {t.daysCovered}d pro-rata = ₹{proAmt.toLocaleString('en-IN')}
+                          </div>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const t0 = weeklyTargets[0];
+                        setRentPaymentForm(prev => ({
+                          ...prev,
+                          cycle_count: '1',
+                          target_due_date: t0.dateStr,
+                          reference_amount: '0',
+                          round_off_amount: '0'
+                        }));
+                        applyPaymentAmount(0, 0);
+                      }}
+                      style={{
+                        padding: '6px 10px',
+                        borderRadius: '6px',
+                        border: '1px solid #cbd5e1',
+                        background: 'white',
+                        color: '#475569',
+                        fontSize: '11px',
+                        fontWeight: '700',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Shift Day Only (₹0)
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Next Due Date Override & Day Alignment Check */}
+              <div style={{ marginBottom: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
+                  <label style={{ fontSize: '12px', fontWeight: '700', color: '#334155' }}>
+                    Next Due Date ({daysCovered} {daysCovered === 1 ? 'day' : 'days'} from current due)
+                  </label>
+                  {selectedTargetWeekday && (
+                    <span style={{
+                      fontSize: '11px',
+                      fontWeight: '700',
+                      padding: '2px 7px',
+                      borderRadius: '4px',
+                      background: selectedTargetAligned ? '#dcfce7' : '#fef3c7',
+                      color: selectedTargetAligned ? '#15803d' : '#b45309'
+                    }}>
+                      {selectedTargetShort} {selectedTargetAligned ? `✓ Matches ${targetDayName}` : `(Target: ${targetDayName})`}
+                    </span>
+                  )}
+                </div>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <input
+                    type="date"
+                    value={rentPaymentForm.target_due_date}
+                    onChange={(e) => handleSelectDateChange(e.target.value)}
+                    style={{ flex: 1, padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', fontWeight: '600', color: '#0f172a' }}
+                  />
+                  {!rental.isMonthlyPlan && weeklyPaymentDay !== 'rolling' && !selectedTargetAligned && weeklyTargets[0] && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectDateChange(weeklyTargets[0].dateStr)}
+                      style={{ padding: '8px 10px', borderRadius: '6px', border: '1px solid #f59e0b', background: '#fef3c7', color: '#b45309', fontSize: '11.5px', fontWeight: '700', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                    >
+                      Snap → {shortTargetDay}
+                    </button>
                   )}
                 </div>
               </div>
 
-              {parseFloat(selectedRentalForPayment.security_deposit_balance || 0) > 0 && (
-                <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '6px', border: '1px solid #e2e8f0', marginBottom: '14px', fontSize: '12px' }}>
-                  Available Security Deposit: <strong>₹{parseFloat(selectedRentalForPayment.security_deposit_balance || 0).toLocaleString('en-IN')}</strong> (Select 'Deposit' mode below to deduct)
+              {/* Round-Off & Amount Adjustment Panel */}
+              <div style={{ background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: '8px', padding: '10px 12px', marginBottom: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: '700', color: '#0369a1' }}>
+                    Round Off & Weekly Adjustment
+                  </span>
+                  <span style={{ fontSize: '11.5px', fontWeight: '700', color: '#0f172a' }}>
+                    Cycle Value: ₹{refAmount.toLocaleString('en-IN')}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap', marginBottom: '8px' }}>
+                  {[
+                    { label: 'Exact', val: refAmount },
+                    { label: 'Round ₹10', val: Math.round(refAmount / 10) * 10 },
+                    { label: 'Round ₹50', val: Math.round(refAmount / 50) * 50 },
+                    { label: 'Round ₹100', val: Math.round(refAmount / 100) * 100 },
+                  ].map(opt => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => applyPaymentAmount(opt.val, refAmount)}
+                      style={{
+                        padding: '4px 9px',
+                        borderRadius: '5px',
+                        border: Math.round(totalEntered) === Math.round(opt.val) ? '1.5px solid #0284c7' : '1px solid #bae6fd',
+                        background: Math.round(totalEntered) === Math.round(opt.val) ? '#0284c7' : 'white',
+                        color: Math.round(totalEntered) === Math.round(opt.val) ? 'white' : '#0369a1',
+                        fontSize: '11px',
+                        fontWeight: '700',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {opt.label} (₹{opt.val.toLocaleString('en-IN')})
+                    </button>
+                  ))}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <label style={{ fontSize: '11.5px', fontWeight: '600', color: '#334155' }}>
+                    Round-Off / Adj (±₹):
+                  </label>
+                  <input
+                    type="number"
+                    value={roundDiff === 0 ? '0' : String(roundDiff)}
+                    onChange={(e) => {
+                      const adj = parseFloat(e.target.value);
+                      if (isNaN(adj)) {
+                        setRentPaymentForm(prev => ({ ...prev, round_off_amount: e.target.value }));
+                        return;
+                      }
+                      applyPaymentAmount(Math.max(0, refAmount + adj), refAmount);
+                    }}
+                    placeholder="e.g. -14 or -100"
+                    style={{ width: '100px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #7dd3fc', fontSize: '12px', fontWeight: '700', background: 'white' }}
+                  />
+                  <span style={{ fontSize: '11px', color: roundDiff < 0 ? '#b45309' : roundDiff > 0 ? '#0369a1' : '#15803d', fontWeight: '600' }}>
+                    {roundDiff === 0 ? 'Exact cycle match' : roundDiff < 0 ? `-₹${Math.abs(roundDiff)} less than cycle` : `+₹${roundDiff} extra`}
+                  </span>
+                </div>
+
+                {shortfall > 0 && (
+                  <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #7dd3fc' }}>
+                    <div style={{ fontSize: '11px', fontWeight: '700', color: '#0f172a', marginBottom: '5px' }}>
+                      Remaining ₹{shortfall.toLocaleString('en-IN')} Difference:
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => setRentPaymentForm(prev => ({ ...prev, shortfall_handling: 'waive' }))}
+                        style={{
+                          flex: 1,
+                          padding: '5px 8px',
+                          borderRadius: '5px',
+                          border: rentPaymentForm.shortfall_handling === 'waive' ? '1.5px solid #16a34a' : '1px solid #cbd5e1',
+                          background: rentPaymentForm.shortfall_handling === 'waive' ? '#dcfce7' : 'white',
+                          color: rentPaymentForm.shortfall_handling === 'waive' ? '#15803d' : '#475569',
+                          fontSize: '11px',
+                          fontWeight: '700',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        ✓ Round-Off / Waive (Due ₹0)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRentPaymentForm(prev => ({ ...prev, shortfall_handling: 'carry_forward' }))}
+                        style={{
+                          flex: 1,
+                          padding: '5px 8px',
+                          borderRadius: '5px',
+                          border: rentPaymentForm.shortfall_handling === 'carry_forward' ? '1.5px solid #d97706' : '1px solid #cbd5e1',
+                          background: rentPaymentForm.shortfall_handling === 'carry_forward' ? '#fef3c7' : 'white',
+                          color: rentPaymentForm.shortfall_handling === 'carry_forward' ? '#b45309' : '#475569',
+                          fontSize: '11px',
+                          fontWeight: '700',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Keep ₹{shortfall.toLocaleString('en-IN')} Pending Due
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {parseFloat(rental.security_deposit_balance || 0) > 0 && (
+                <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '6px', border: '1px solid #e2e8f0', marginBottom: '12px', fontSize: '12px' }}>
+                  Available Security Deposit: <strong>₹{parseFloat(rental.security_deposit_balance || 0).toLocaleString('en-IN')}</strong> (Select 'Security Deposit' mode below to deduct)
                 </div>
               )}
 
-              {renderPaymentRowsBuilder(rentPaymentRows, setRentPaymentRows, selectedRentalForPayment.currentRentDue)}
+              {renderPaymentRowsBuilder(rentPaymentRows, setRentPaymentRows, refAmount, parseFloat(rental.security_deposit_balance || 0) > 0)}
+
+              <div style={{ marginBottom: '14px' }}>
+                <input
+                  type="text"
+                  placeholder="Schedule / Adjustment note (optional, e.g. Shifted to Tuesday cycle)"
+                  value={rentPaymentForm.remarks}
+                  onChange={(e) => setRentPaymentForm(prev => ({ ...prev, remarks: e.target.value }))}
+                  style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', boxSizing: 'border-box' }}
+                />
+              </div>
 
               <div style={{ display: 'flex', gap: '8px' }}>
                 <button
                   type="button"
                   onClick={() => setRentPaymentModalOpen(false)}
-                  style={{ flex: 1, padding: '9px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', color: '#475569', cursor: 'pointer' }}
+                  style={{ flex: 1, padding: '9px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', color: '#475569', cursor: 'pointer', fontWeight: '600' }}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submittingRentPayment}
-                  style={{ flex: 2, padding: '9px', borderRadius: '6px', border: 'none', background: '#0284c7', color: 'white', fontWeight: '600', cursor: 'pointer' }}
+                  style={{ flex: 2, padding: '9px', borderRadius: '6px', border: 'none', background: '#0284c7', color: 'white', fontWeight: '700', cursor: 'pointer' }}
                 >
-                  {submittingRentPayment ? 'Saving...' : `Confirm ₹${rentPaymentRows.reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0).toLocaleString('en-IN')}`}
+                  {submittingRentPayment
+                    ? 'Saving...'
+                    : totalEntered > 0
+                      ? `Confirm ₹${totalEntered.toLocaleString('en-IN')} & Set ${selectedTargetShort || 'Cycle'}`
+                      : `Update Cycle to ${selectedTargetShort || 'Selected Date'}`}
                 </button>
               </div>
-
             </form>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ============================================================ */}
       {/* MODAL: ASSIGN SLOT TO ADVANCE BOOKING (2-STEP CARD DESIGN) */}
@@ -4795,37 +5631,117 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
       {/* MODAL: NEW ADVANCE BOOKING */}
       {/* ============================================================ */}
       {createBookingModalOpen && (() => {
+        const isDirectMode = createBookingForm.booking_type === 'direct';
         const totalPaid = createBookingPaymentRows.reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0);
         const selectedPlan = plans.find(p => String(p.id) === String(createBookingForm.plan_id));
-        const pkg = selectedPlan ? (parseFloat(selectedPlan.price || 0) + parseFloat(selectedPlan.security_deposit || 3500)) : 5100;
+        const planPrice = selectedPlan ? parseFloat(selectedPlan.price || 0) : 1600;
+        const targetDeposit = createBookingForm.security_deposit !== '' && !isNaN(parseFloat(createBookingForm.security_deposit))
+          ? Math.max(0, parseFloat(createBookingForm.security_deposit))
+          : (selectedPlan ? parseFloat(selectedPlan.security_deposit ?? 3500) : 3500);
+        const pkg = planPrice + targetDeposit;
         let due = Math.max(0, pkg - totalPaid);
         if (due <= 10) due = 0;
+
+        const filteredEvListForCreate = vehicles.filter(v => {
+          const s = (v.status || 'available').toLowerCase().trim();
+          const isRented = Boolean(v.renter) || s === 'rented' || s === 'in_use';
+          const isMaintenance = s === 'maintenance';
+          const isUnassigned = !isRented && !isMaintenance;
+          if (createBookingOnlyAvailable && !isUnassigned) return false;
+          if (!createBookingEvSearch) return true;
+          const q = createBookingEvSearch.toLowerCase().trim();
+          const code = getVehicleCode(v).toLowerCase();
+          return (
+            code.includes(q) ||
+            String(v.id || '').toLowerCase().includes(q) ||
+            String(v.model || '').toLowerCase().includes(q) ||
+            String(v.location || '').toLowerCase().includes(q)
+          );
+        });
 
         return (
           <div style={{ position: 'fixed', inset: 0, background: 'rgba(0, 0, 0, 0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: '16px' }}>
             <div style={{ background: '#ffffff', borderRadius: '10px', width: '100%', maxWidth: '640px', maxHeight: '92vh', display: 'flex', flexDirection: 'column', border: '1px solid #cbd5e1', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.15)' }}>
               
               {/* Modal Header */}
-              <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                  <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: '#e0f2fe', color: '#0284c7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                    <CalendarPlus size={20} />
+              <div style={{ padding: '16px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: isDirectMode ? '#dcfce7' : '#e0f2fe', color: isDirectMode ? '#059669' : '#0284c7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                      {isDirectMode ? <Zap size={20} /> : <CalendarPlus size={20} />}
+                    </div>
+                    <div>
+                      <h3 style={{ margin: 0, fontSize: '16px', fontWeight: '700', color: '#0f172a' }}>
+                        {isDirectMode ? 'Direct Booking & Immediate EV Assignment' : 'New Advance Pre-Booking'}
+                      </h3>
+                      <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: '#64748b' }}>
+                        {isDirectMode
+                          ? 'Assign EV scooter directly to rider, collect payment & print Handover Invoice'
+                          : 'Reserve a booking slot & collect advance token / security deposit'}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 style={{ margin: 0, fontSize: '16px', fontWeight: '700', color: '#0f172a' }}>
-                      New Advance Booking
-                    </h3>
-                    <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: '#64748b' }}>
-                      Reserve an EV slot & collect advance token / deposit payment
-                    </p>
-                  </div>
+                  <button 
+                    onClick={() => setCreateBookingModalOpen(false)} 
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', padding: '4px' }}
+                  >
+                    <X size={18} />
+                  </button>
                 </div>
-                <button 
-                  onClick={() => setCreateBookingModalOpen(false)} 
-                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', padding: '4px' }}
-                >
-                  <X size={18} />
-                </button>
+
+                {/* Mode Switcher: Pre-Booking vs Direct Booking */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setCreateBookingForm(prev => ({ ...prev, booking_type: 'pre_booking', vehicle_id: '' }))}
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: '8px',
+                      border: '1.5px solid',
+                      borderColor: !isDirectMode ? '#0284c7' : '#e2e8f0',
+                      background: !isDirectMode ? '#f0f9ff' : '#f8fafc',
+                      color: !isDirectMode ? '#0369a1' : '#64748b',
+                      fontSize: '12.5px',
+                      fontWeight: '700',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    <Clock size={14} /> Advance Pre-Booking
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const defVeh = createBookingForm.vehicle_id || availableVehicles[0]?.id || '';
+                      setCreateBookingForm(prev => ({
+                        ...prev,
+                        booking_type: 'direct',
+                        vehicle_id: defVeh,
+                        initial_swaps: defVeh ? getVehicleSwapCount(defVeh) : 0
+                      }));
+                    }}
+                    style={{
+                      padding: '8px 12px',
+                      borderRadius: '8px',
+                      border: '1.5px solid',
+                      borderColor: isDirectMode ? '#059669' : '#e2e8f0',
+                      background: isDirectMode ? '#ecfdf5' : '#f8fafc',
+                      color: isDirectMode ? '#047857' : '#64748b',
+                      fontSize: '12.5px',
+                      fontWeight: '700',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px'
+                    }}
+                  >
+                    <Zap size={14} /> Direct Assign EV Now
+                  </button>
+                </div>
               </div>
 
               {/* Scrollable Form Body */}
@@ -4836,7 +5752,7 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                   <div className="mgmt-form-grid-3" style={{ background: '#f8fafc', padding: '12px', borderRadius: '8px', border: '1px solid #e2e8f0', textAlign: 'center' }}>
                     <div>
                       <div style={{ fontSize: '10px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.5px' }}>PACKAGE RATE</div>
-                      <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a', marginTop: '2px' }}>₹5,100</div>
+                      <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a', marginTop: '2px' }}>₹{pkg.toLocaleString('en-IN')}</div>
                     </div>
                     <div>
                       <div style={{ fontSize: '10px', fontWeight: '700', color: '#16a34a', textTransform: 'uppercase', letterSpacing: '0.5px' }}>INITIAL ADVANCE</div>
@@ -4962,7 +5878,16 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                         </label>
                         <select
                           value={createBookingForm.plan_id}
-                          onChange={(e) => setCreateBookingForm(prev => ({ ...prev, plan_id: e.target.value }))}
+                          onChange={(e) => {
+                            const nextPlan = plans.find(p => String(p.id) === String(e.target.value));
+                            setCreateBookingForm(prev => ({
+                              ...prev,
+                              plan_id: e.target.value,
+                              security_deposit: nextPlan?.security_deposit !== undefined && nextPlan?.security_deposit !== null
+                                ? String(nextPlan.security_deposit)
+                                : prev.security_deposit
+                            }));
+                          }}
                           style={{ width: '100%', padding: '8px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
                           required
                         >
@@ -4985,7 +5910,196 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                         />
                       </div>
                     </div>
+
+                    {/* Security Deposit for Pre-Booking */}
+                    <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px', padding: '10px 12px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '6px' }}>
+                        <label style={{ fontSize: '12px', fontWeight: '700', color: '#166534', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                          <ShieldCheck size={14} color="#16a34a" /> Security Deposit Amount (₹)
+                        </label>
+                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                          {[0, 1500, 2000, 3500, 5000].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => setCreateBookingForm(prev => ({ ...prev, security_deposit: String(preset) }))}
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: '700',
+                                padding: '2px 8px',
+                                borderRadius: '6px',
+                                border: '1px solid',
+                                borderColor: String(createBookingForm.security_deposit) === String(preset) ? '#16a34a' : '#bbf7d0',
+                                background: String(createBookingForm.security_deposit) === String(preset) ? '#16a34a' : '#ffffff',
+                                color: String(createBookingForm.security_deposit) === String(preset) ? '#ffffff' : '#15803d',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              ₹{preset.toLocaleString('en-IN')}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <input
+                          type="number"
+                          min="0"
+                          step="50"
+                          placeholder="Enter security deposit (e.g. 3500)"
+                          value={createBookingForm.security_deposit}
+                          onChange={(e) => setCreateBookingForm(prev => ({ ...prev, security_deposit: e.target.value }))}
+                          style={{
+                            flex: 1,
+                            minWidth: '160px',
+                            padding: '8px 10px',
+                            borderRadius: '6px',
+                            border: '1px solid #86efac',
+                            fontSize: '14px',
+                            fontWeight: '700',
+                            color: '#15803d',
+                            background: '#ffffff',
+                            boxSizing: 'border-box'
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const depVal = parseFloat(createBookingForm.security_deposit || 0) || 0;
+                            setCreateBookingPaymentRows([{ mode: createBookingPaymentRows[0]?.mode || 'cash', amount: String(depVal), remarks: 'Security deposit advance' }]);
+                          }}
+                          style={{
+                            padding: '8px 12px',
+                            borderRadius: '6px',
+                            border: '1px solid #16a34a',
+                            background: '#ffffff',
+                            color: '#15803d',
+                            fontSize: '11.5px',
+                            fontWeight: '700',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap'
+                          }}
+                        >
+                          Collect ₹{targetDeposit.toLocaleString('en-IN')} Now
+                        </button>
+                      </div>
+                      <div style={{ fontSize: '11px', color: '#15803d', marginTop: '4px' }}>
+                        Payments collected below fill the rider's refundable Security Deposit first (up to ₹{targetDeposit.toLocaleString('en-IN')}).
+                      </div>
+                    </div>
                   </div>
+
+                  {/* SECTION 2B: DIRECT EV SCOOTER ASSIGNMENT (ONLY IN DIRECT MODE) */}
+                  {isDirectMode && (
+                    <div style={{ background: '#ffffff', border: '1.5px solid #6ee7b7', borderRadius: '8px', padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                        <div style={{ fontSize: '11px', fontWeight: '700', color: '#047857', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <Bike size={14} /> Direct EV Scooter Selection *
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setCreateBookingPaymentRows([{ mode: createBookingPaymentRows[0]?.mode || 'cash', amount: String(pkg), remarks: 'Full package handover' }])}
+                          style={{ background: '#ecfdf5', border: '1px solid #6ee7b7', color: '#047857', borderRadius: '6px', padding: '3px 10px', fontSize: '11px', fontWeight: '700', cursor: 'pointer' }}
+                        >
+                          Fill Full Package (₹{pkg.toLocaleString('en-IN')})
+                        </button>
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '6px 10px', flex: 1, minWidth: '180px' }}>
+                          <Search size={14} color="#94a3b8" />
+                          <input
+                            type="text"
+                            placeholder="Search EV (e.g. LT025, model)..."
+                            value={createBookingEvSearch}
+                            onChange={(e) => setCreateBookingEvSearch(e.target.value)}
+                            style={{ border: 'none', background: 'transparent', outline: 'none', width: '100%', fontSize: '12.5px' }}
+                          />
+                        </div>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: '600', color: '#334155', cursor: 'pointer', padding: '6px 10px', borderRadius: '6px', background: '#f8fafc', border: '1px solid #e2e8f0' }}>
+                          <input
+                            type="checkbox"
+                            checked={createBookingOnlyAvailable}
+                            onChange={(e) => setCreateBookingOnlyAvailable(e.target.checked)}
+                          />
+                          Available Only ({availableVehicles.length})
+                        </label>
+                      </div>
+
+                      <div style={{ border: '1px solid #e2e8f0', borderRadius: '6px', maxHeight: '180px', overflowY: 'auto' }}>
+                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px', textAlign: 'left' }}>
+                          <thead style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', position: 'sticky', top: 0 }}>
+                            <tr style={{ color: '#475569', fontWeight: '700' }}>
+                              <th style={{ padding: '6px 8px', width: '34px', textAlign: 'center' }}>Pick</th>
+                              <th style={{ padding: '6px 8px' }}>EV Code</th>
+                              <th style={{ padding: '6px 8px' }}>Location</th>
+                              <th style={{ padding: '6px 8px' }}>Status</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredEvListForCreate.map(v => {
+                              const isSelected = createBookingForm.vehicle_id === v.id;
+                              const isAssigned = Boolean(v.renter);
+                              return (
+                                <tr
+                                  key={v.id}
+                                  onClick={() => setCreateBookingForm(prev => ({
+                                    ...prev,
+                                    vehicle_id: v.id,
+                                    initial_swaps: getVehicleSwapCount(v.id)
+                                  }))}
+                                  style={{ borderBottom: '1px solid #f1f5f9', cursor: 'pointer', background: isSelected ? '#ecfdf5' : 'transparent' }}
+                                >
+                                  <td style={{ padding: '6px 8px', textAlign: 'center' }}>
+                                    <input
+                                      type="radio"
+                                      name="direct_assign_ev"
+                                      checked={isSelected}
+                                      onChange={() => setCreateBookingForm(prev => ({
+                                        ...prev,
+                                        vehicle_id: v.id,
+                                        initial_swaps: getVehicleSwapCount(v.id)
+                                      }))}
+                                    />
+                                  </td>
+                                  <td style={{ padding: '6px 8px', fontWeight: '700', color: '#047857' }}>{getVehicleCode(v)}</td>
+                                  <td style={{ padding: '6px 8px', color: '#475569' }}>📍 {v.location || 'Stand'}</td>
+                                  <td style={{ padding: '6px 8px' }}>
+                                    <span style={{ fontSize: '10.5px', fontWeight: '700', padding: '2px 6px', borderRadius: '4px', background: isAssigned ? '#fef3c7' : '#dcfce7', color: isAssigned ? '#b45309' : '#15803d' }}>
+                                      {isAssigned ? `ASSIGNED (${v.renter})` : 'AVAILABLE'}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            {filteredEvListForCreate.length === 0 && (
+                              <tr>
+                                <td colSpan="4" style={{ padding: '16px', textAlign: 'center', color: '#94a3b8' }}>
+                                  No EVs matched. Uncheck "Available Only" to view all EVs.
+                                </td>
+                              </tr>
+                            )}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {createBookingForm.vehicle_id && (
+                        <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '6px', padding: '8px 12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                          <div style={{ fontSize: '12px', color: '#166534', fontWeight: '600' }}>
+                            🔋 Swaps Done This Month ({getMonthDisplayName()}):
+                          </div>
+                          <input
+                            type="number"
+                            min="0"
+                            max="200"
+                            value={createBookingForm.initial_swaps ?? 0}
+                            onChange={(e) => setCreateBookingForm(prev => ({ ...prev, initial_swaps: Math.max(0, parseInt(e.target.value, 10) || 0) }))}
+                            style={{ width: '72px', padding: '5px 8px', borderRadius: '6px', border: '1px solid #86efac', fontWeight: '700', fontSize: '13px', textAlign: 'center', color: '#15803d', background: '#ffffff' }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* SECTION 3: PAYMENT COLLECTION */}
                   <div>
@@ -4993,17 +6107,17 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
 
                     {/* Package Payment Distribution Breakdown */}
                     {(() => {
-                      const allocatedDeposit = Math.min(3500, totalPaid);
-                      const allocatedCycle = Math.max(0, totalPaid - 3500);
+                      const allocatedDeposit = Math.min(targetDeposit, totalPaid);
+                      const allocatedCycle = Math.max(0, totalPaid - targetDeposit);
 
                       return (
                         <div style={{ background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '10px' }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
                             <div style={{ fontSize: '11px', fontWeight: '700', color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px', display: 'flex', alignItems: 'center', gap: '5px' }}>
                               <ShieldCheck size={14} color="#00a66c" /> Package Payment Distribution
                             </div>
                             <div style={{ fontSize: '11px', color: '#64748b' }}>
-                              Standard: ₹3,500 Deposit + ₹1,600 Cycle Rent
+                              Package: ₹{targetDeposit.toLocaleString('en-IN')} Deposit + ₹{planPrice.toLocaleString('en-IN')} Cycle Rent
                             </div>
                           </div>
 
@@ -5012,13 +6126,13 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                             <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                 <span style={{ fontSize: '11px', fontWeight: '700', color: '#00a66c' }}>🛡️ Security Deposit</span>
-                                <span style={{ fontSize: '11px', color: '#64748b' }}>Target: ₹3,500</span>
+                                <span style={{ fontSize: '11px', color: '#64748b' }}>Target: ₹{targetDeposit.toLocaleString('en-IN')}</span>
                               </div>
                               <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a', margin: '4px 0 2px 0' }}>
                                 ₹{allocatedDeposit.toLocaleString('en-IN')}
                               </div>
-                              <div style={{ fontSize: '11px', color: allocatedDeposit >= 3500 ? '#16a34a' : '#d97706' }}>
-                                {allocatedDeposit >= 3500 ? '✓ Full Deposit Covered' : `₹${(3500 - allocatedDeposit).toLocaleString('en-IN')} remaining due`}
+                              <div style={{ fontSize: '11px', color: allocatedDeposit >= targetDeposit ? '#16a34a' : '#d97706' }}>
+                                {allocatedDeposit >= targetDeposit ? '✓ Full Deposit Covered' : `₹${(targetDeposit - allocatedDeposit).toLocaleString('en-IN')} remaining due`}
                               </div>
                               <div style={{ fontSize: '10px', color: '#64748b', marginTop: '2px' }}>
                                 * Stored in rider's security deposit account
@@ -5028,17 +6142,17 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                             {/* 1st Cycle Pass Allocation */}
                             <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ fontSize: '11px', fontWeight: '700', color: '#0284c7' }}>⚡ 1st Week Rental</span>
-                                <span style={{ fontSize: '11px', color: '#64748b' }}>Target: ₹1,600</span>
+                                <span style={{ fontSize: '11px', fontWeight: '700', color: '#0284c7' }}>⚡ 1st Cycle Rental</span>
+                                <span style={{ fontSize: '11px', color: '#64748b' }}>Target: ₹{planPrice.toLocaleString('en-IN')}</span>
                               </div>
                               <div style={{ fontSize: '15px', fontWeight: '800', color: '#0f172a', margin: '4px 0 2px 0' }}>
                                 ₹{allocatedCycle.toLocaleString('en-IN')}
                               </div>
-                              <div style={{ fontSize: '11px', color: allocatedCycle >= 1600 ? '#16a34a' : '#d97706' }}>
-                                {allocatedCycle >= 1600 ? '✓ 1st Week Pass Cleared' : `₹${(1600 - allocatedCycle).toLocaleString('en-IN')} due at handover`}
+                              <div style={{ fontSize: '11px', color: allocatedCycle >= planPrice ? '#16a34a' : '#d97706' }}>
+                                {allocatedCycle >= planPrice ? '✓ 1st Cycle Pass Cleared' : `₹${(planPrice - allocatedCycle).toLocaleString('en-IN')} due at handover`}
                               </div>
                               <div style={{ fontSize: '10px', color: '#64748b', marginTop: '2px' }}>
-                                * Activates initial 7-day ride cycle
+                                * Activates initial rental cycle
                               </div>
                             </div>
                           </div>
@@ -5075,10 +6189,12 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                   <button
                     type="submit"
                     disabled={submittingCreateBooking}
-                    style={{ padding: '8px 20px', borderRadius: '6px', border: 'none', background: '#0284c7', color: '#ffffff', fontWeight: '700', fontSize: '13px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', boxShadow: '0 2px 4px rgba(2, 132, 199, 0.2)' }}
+                    style={{ padding: '8px 20px', borderRadius: '6px', border: 'none', background: isDirectMode ? '#059669' : '#0284c7', color: '#ffffff', fontWeight: '700', fontSize: '13px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', boxShadow: isDirectMode ? '0 2px 4px rgba(5, 150, 105, 0.25)' : '0 2px 4px rgba(2, 132, 199, 0.2)' }}
                   >
                     <CalendarCheck size={16} />
-                    {submittingCreateBooking ? 'Creating...' : 'Create Booking & Invoice'}
+                    {submittingCreateBooking
+                      ? 'Saving...'
+                      : (isDirectMode ? 'Confirm Direct Assign & Handover Invoice' : 'Create Pre-Booking & Receipt')}
                   </button>
                 </div>
 
@@ -5099,11 +6215,18 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
             </div>
 
             <h3 style={{ margin: '0 0 4px 0', fontSize: '16px', fontWeight: '700', color: '#0f172a' }}>
-              Payment Recorded
+              {paymentSuccessReceipt.amount > 0 ? 'Payment Recorded' : 'Weekly Cycle Updated'}
             </h3>
-            <p style={{ margin: '0 0 16px 0', fontSize: '13px', color: '#64748b' }}>
-              ₹{paymentSuccessReceipt.amount} received from {paymentSuccessReceipt.riderName}.
+            <p style={{ margin: '0 0 12px 0', fontSize: '13px', color: '#64748b' }}>
+              {paymentSuccessReceipt.amount > 0
+                ? `₹${paymentSuccessReceipt.amount.toLocaleString('en-IN')} received from ${paymentSuccessReceipt.riderName}.`
+                : `Schedule aligned for ${paymentSuccessReceipt.riderName} (Next Due: ${new Date(paymentSuccessReceipt.nextDueDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}).`}
             </p>
+            {paymentSuccessReceipt.autoApprovedCount > 0 && (
+              <div style={{ background: '#dcfce7', color: '#15803d', fontSize: '12px', fontWeight: '700', padding: '6px 10px', borderRadius: '6px', marginBottom: '12px' }}>
+                ✓ {paymentSuccessReceipt.autoApprovedCount} uploaded proof(s) auto-approved in Admin Panel
+              </div>
+            )}
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
               <button
@@ -5690,6 +6813,121 @@ Helpline: +91 78705 7249`);
           </div>
         </div>
       )}
+
+      {/* ============================================================ */}
+      {/* MODAL: RIDER PAYMENT PROOF PREVIEW LIGHTBOX */}
+      {/* ============================================================ */}
+      {rentProofLightbox.open && rentProofLightbox.proof && (() => {
+        const p = rentProofLightbox.proof;
+        const r = rentProofLightbox.rental;
+        const imgSrc = p.proof_image
+          ? (p.proof_image.startsWith('http') ? p.proof_image : `${API_BASE}${p.proof_image}`)
+          : null;
+
+        return (
+          <div
+            onClick={() => setRentProofLightbox({ open: false, proof: null, rental: null })}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(15, 23, 42, 0.86)',
+              backdropFilter: 'blur(6px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              zIndex: 140,
+              padding: '16px'
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: '#0f172a',
+                borderRadius: '16px',
+                border: '1px solid #334155',
+                maxWidth: '92vw',
+                width: '540px',
+                maxHeight: '92vh',
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+                boxShadow: '0 25px 50px -12px rgba(0,0,0,0.6)'
+              }}
+            >
+              <div style={{ padding: '14px 18px', background: '#1e293b', borderBottom: '1px solid #334155', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px' }}>
+                <div>
+                  <div style={{ fontSize: '15px', fontWeight: '800', color: 'white' }}>
+                    Rider Payment Proof #{p.id}
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '2px' }}>
+                    {r?.user_name || 'Rider'} • <strong style={{ color: '#4ade80' }}>₹{parseFloat(p.amount || 0).toLocaleString('en-IN')}</strong> • {new Date(p.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRentProofLightbox({ open: false, proof: null, rental: null })}
+                  style={{ background: 'rgba(255,255,255,0.1)', border: 'none', color: 'white', width: '32px', height: '32px', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div style={{ padding: '14px 18px', background: '#020617', flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
+                <div style={{ width: '100%', background: '#1e293b', padding: '10px 12px', borderRadius: '8px', fontSize: '12px', color: '#e2e8f0', fontFamily: 'monospace', wordBreak: 'break-word' }}>
+                  {p.utr || 'No UTR text attached'}
+                </div>
+
+                {imgSrc ? (
+                  <img
+                    src={imgSrc}
+                    alt={`Payment Proof #${p.id}`}
+                    style={{ maxWidth: '100%', maxHeight: '60vh', objectFit: 'contain', borderRadius: '8px', border: '1px solid #334155' }}
+                  />
+                ) : (
+                  <div style={{ padding: '32px 16px', textAlign: 'center', color: '#94a3b8', fontSize: '13px', border: '1px dashed #334155', borderRadius: '10px', width: '100%', boxSizing: 'border-box' }}>
+                    No screenshot image attached — UTR / manual reference only.
+                  </div>
+                )}
+              </div>
+
+              <div style={{ padding: '12px 18px', background: '#1e293b', borderTop: '1px solid #334155', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                {imgSrc ? (
+                  <a
+                    href={imgSrc}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ color: '#38bdf8', fontSize: '12px', fontWeight: '700', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                  >
+                    <ExternalLink size={13} /> Open Full Image
+                  </a>
+                ) : <span />}
+
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => setRentProofLightbox({ open: false, proof: null, rental: null })}
+                    style={{ padding: '8px 14px', borderRadius: '7px', border: '1px solid #475569', background: 'transparent', color: '#e2e8f0', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }}
+                  >
+                    Close
+                  </button>
+                  {r && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRentProofLightbox({ open: false, proof: null, rental: null });
+                        handleOpenRentPaymentModal(r, 'proof');
+                      }}
+                      style={{ padding: '8px 14px', borderRadius: '7px', border: 'none', background: '#059669', color: 'white', fontSize: '12px', fontWeight: '700', cursor: 'pointer' }}
+                    >
+                      Collect & Auto-Approve ₹{Math.round(parseFloat(p.amount || 0)).toLocaleString('en-IN')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );

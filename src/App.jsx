@@ -1,6 +1,9 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
-import Sidebar from './components/Sidebar';
+import { useState, useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Menu, ArrowUpRight } from 'lucide-react';
+import Sidebar, { ADMIN_NAV_ITEMS } from './components/Sidebar';
 import ManagementLayout from './components/ManagementLayout';
+import InstallAppButton from './components/InstallAppButton';
 import Dashboard from './pages/Dashboard';
 import Updates from './pages/Updates';
 import Vehicles from './pages/Vehicles';
@@ -36,11 +39,99 @@ const ProtectedRoute = ({ children }) => {
 };
 
 const Layout = ({ children, noPadding = false }) => {
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(() => {
+    try { return localStorage.getItem('admin_sidebar_collapsed') === 'true'; } catch { return false; }
+  });
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    setIsMobileMenuOpen(false);
+  }, [location.pathname]);
+
+  const handleToggleCollapse = () => {
+    setIsSidebarCollapsed(prev => {
+      const next = !prev;
+      try { localStorage.setItem('admin_sidebar_collapsed', String(next)); } catch {}
+      return next;
+    });
+  };
+
+  const matchedNav = ADMIN_NAV_ITEMS.find(item => location.pathname.includes(item.path));
+  const currentTitle = matchedNav?.name || 'Admin Panel';
+
   return (
-    <div style={{ display: 'flex', height: '100vh', width: '100%', background: 'var(--bg-primary)', overflow: 'hidden' }}>
-      <Sidebar />
-      <div style={{ flex: 1, padding: noPadding ? 0 : '40px 60px', overflowY: 'auto', background: '#f8fafc' }}>
-        <div style={{ maxWidth: noPadding ? 'none' : '1440px', margin: '0 auto', height: noPadding ? '100%' : 'auto' }}>
+    <div className="admin-shell">
+      {/* Mobile Header with Hamburger Drawer Toggle */}
+      <header className="admin-mobile-topbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+          <button
+            type="button"
+            onClick={() => setIsMobileMenuOpen(prev => !prev)}
+            aria-label="Open Navigation Menu"
+            style={{
+              width: '36px',
+              height: '36px',
+              borderRadius: '8px',
+              border: '1px solid rgba(255,255,255,0.16)',
+              background: 'rgba(255,255,255,0.08)',
+              color: 'white',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              flexShrink: 0
+            }}
+          >
+            <Menu size={20} />
+          </button>
+
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: '14px', fontWeight: '800', color: 'white', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              {currentTitle}
+            </div>
+            <div style={{ fontSize: '10.5px', color: '#38bdf8', fontWeight: '700' }}>
+              Localtoto Admin
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+          <InstallAppButton variant="topbar" />
+          <button
+            type="button"
+            onClick={() => navigate('/management')}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '3px',
+              background: 'rgba(255,255,255,0.1)',
+              border: '1px solid rgba(255,255,255,0.2)',
+              color: 'white',
+              padding: '6px 9px',
+              borderRadius: '7px',
+              fontSize: '11px',
+              fontWeight: '700',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            <span>Hub</span>
+            <ArrowUpRight size={12} />
+          </button>
+        </div>
+      </header>
+
+      <Sidebar
+        isMobileOpen={isMobileMenuOpen}
+        onCloseMobile={() => setIsMobileMenuOpen(false)}
+        isCollapsed={isSidebarCollapsed}
+        onToggleCollapse={handleToggleCollapse}
+      />
+
+      <div className={`admin-main-content${noPadding ? ' no-padding' : ''}`}>
+        <div className="admin-main-inner">
           {children}
         </div>
       </div>

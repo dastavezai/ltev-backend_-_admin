@@ -1,0 +1,17 @@
+{
+  "short_name": "LT EV",
+  "name": "LT EV Rider App",
+  "start_url": "/app",
+  "scope": "/app",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#00a66c",
+  "background_color": "#00a66c",
+  "icons": [
+    {
+      "src": "/app/favicon.ico",
+      "sizes": "48x48",
+      "type": "image/x-icon"
+    }
+  ]
+}

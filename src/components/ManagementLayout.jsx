@@ -1,6 +1,7 @@
 import { useNavigate } from 'react-router-dom';
 import { LogOut, ArrowUpRight, Bike } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import InstallAppButton from './InstallAppButton';
 
 export default function ManagementLayout({ children }) {
   const { user, logout } = useAuth();
@@ -48,6 +49,7 @@ export default function ManagementLayout({ children }) {
 
         {/* Right: Actions, Role & User */}
         <div className="mgmt-header-right">
+          <InstallAppButton />
           {role === 'admin' && (
             <button
               onClick={() => navigate('/dashboard')}

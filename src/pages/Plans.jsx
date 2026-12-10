@@ -2,9 +2,15 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   Plus, X, Tag, QrCode, Upload, Trash2, Check, RefreshCw, AlertCircle, Save,
   BatteryCharging, Zap, Settings, Search, Sliders, Edit2, Bike, User, Phone,
-  ShieldCheck, AlertTriangle
+  ShieldCheck, AlertTriangle, Calendar
 } from 'lucide-react';
 import axios from 'axios';
+import {
+  WEEKLY_PAYMENT_DAYS,
+  computeNextWeeklyDueDate,
+  getWeeklyPaymentDayLabel,
+  getWeeklyPaymentDayName
+} from '../utils/billingCycle';
 import {
   getSwapSettings,
   saveSwapSettings,
@@ -44,6 +50,11 @@ export default function Plans() {
 
   // Battery Swap Settings & Manual Tracking state
   const [swapSettings, setSwapSettings] = useState(getSwapSettings());
+
+  // Weekly Payment Day / Billing Cycle Setting state
+  const [weeklyPaymentDay, setWeeklyPaymentDay] = useState('tuesday');
+  const [savingBillingSettings, setSavingBillingSettings] = useState(false);
+  const [billingSaveMsg, setBillingSaveMsg] = useState(null);
   const [savingSwapSettings, setSavingSwapSettings] = useState(false);
   const [swapSaveMsg, setSwapSaveMsg] = useState(null);
   const [vehicles, setVehicles] = useState([]);
@@ -112,9 +123,23 @@ export default function Plans() {
     }
   };
 
+  const fetchBillingSettings = async () => {
+    try {
+      const res = await axios.get('/api/settings/billing', {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+      });
+      if (res.data?.weekly_payment_day) {
+        setWeeklyPaymentDay(res.data.weekly_payment_day);
+      }
+    } catch (err) {
+      console.error('Error fetching billing settings:', err);
+    }
+  };
+
   useEffect(() => {
     fetchPlans();
     fetchPaymentSettings();
+    fetchBillingSettings();
     fetchVehicles();
     reloadSwaps();
 
@@ -131,6 +156,34 @@ export default function Plans() {
       window.removeEventListener('lt_battery_swap_settings_changed', handleSettingsUpdate);
     };
   }, [monthKey]);
+
+  const handleSaveBillingSettings = async (e) => {
+    if (e) e.preventDefault();
+    setSavingBillingSettings(true);
+    setBillingSaveMsg(null);
+    try {
+      const res = await axios.put('/api/settings/billing', {
+        weekly_payment_day: weeklyPaymentDay
+      }, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+      });
+      const savedDay = res.data?.weekly_payment_day || weeklyPaymentDay;
+      setWeeklyPaymentDay(savedDay);
+      window.dispatchEvent(new CustomEvent('lt_billing_settings_updated', { detail: { weekly_payment_day: savedDay } }));
+      setBillingSaveMsg({
+        type: 'success',
+        text: `Weekly payment day updated to ${getWeeklyPaymentDayLabel(savedDay)}. All weekly assignments & renewals will now align to this schedule.`
+      });
+      setTimeout(() => setBillingSaveMsg(null), 5000);
+    } catch (err) {
+      setBillingSaveMsg({
+        type: 'error',
+        text: err.response?.data?.error || 'Failed to save weekly payment day setting'
+      });
+    } finally {
+      setSavingBillingSettings(false);
+    }
+  };
 
   const handleSaveSwapSettings = (e) => {
     if (e) e.preventDefault();
@@ -346,6 +399,26 @@ export default function Plans() {
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab('billing')}
+          style={{
+            padding: '8px 16px',
+            borderRadius: '10px',
+            border: 'none',
+            fontSize: '13px',
+            fontWeight: '700',
+            cursor: 'pointer',
+            background: activeTab === 'billing' ? '#d97706' : '#f1f5f9',
+            color: activeTab === 'billing' ? 'white' : '#475569',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            transition: 'all 0.15s ease'
+          }}
+        >
+          <Calendar size={16} /> Weekly Payment Day
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('swap')}
           style={{
             padding: '8px 16px',
@@ -405,6 +478,174 @@ export default function Plans() {
           <Tag size={16} /> Subscription Plans
         </button>
       </div>
+
+      {/* Weekly Billing Day Settings Card */}
+      {(activeTab === 'all' || activeTab === 'billing') && (
+        <div
+          style={{
+            background: 'white',
+            borderRadius: '20px',
+            boxShadow: '0 10px 25px -5px rgba(0,0,0,0.03)',
+            border: '1px solid #e2e8f0',
+            padding: 'clamp(16px, 4vw, 28px)',
+            marginBottom: '32px'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+              <div
+                style={{
+                  width: '42px',
+                  height: '42px',
+                  borderRadius: '12px',
+                  background: '#fffbeb',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  border: '1px solid #fde68a'
+                }}
+              >
+                <Calendar size={22} color="#d97706" />
+              </div>
+              <div>
+                <h2 style={{ fontSize: '18px', fontWeight: '800', color: '#0f172a', margin: 0 }}>
+                  Weekly Payment Day & Cycle Schedule
+                </h2>
+                <p style={{ margin: '2px 0 0 0', fontSize: '13px', color: '#64748b' }}>
+                  Choose the fixed weekly collection day for all weekly rental plans, assignments, and renewals.
+                </p>
+              </div>
+            </div>
+
+            <span
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 12px',
+                borderRadius: '20px',
+                background: '#fffbeb',
+                color: '#b45309',
+                fontSize: '12px',
+                fontWeight: '700',
+                border: '1px solid #fde68a'
+              }}
+            >
+              Active Cycle: {getWeeklyPaymentDayName(weeklyPaymentDay)}
+            </span>
+          </div>
+
+          {billingSaveMsg && (
+            <div
+              style={{
+                padding: '12px 16px',
+                borderRadius: '10px',
+                marginBottom: '18px',
+                fontSize: '13px',
+                fontWeight: '600',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                background: billingSaveMsg.type === 'error' ? '#fee2e2' : '#dcfce7',
+                color: billingSaveMsg.type === 'error' ? '#dc2626' : '#15803d',
+                border: `1px solid ${billingSaveMsg.type === 'error' ? '#fecaca' : '#bbf7d0'}`
+              }}
+            >
+              {billingSaveMsg.type === 'error' ? <AlertCircle size={16} /> : <Check size={16} />}
+              <span>{billingSaveMsg.text}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleSaveBillingSettings}>
+            <div style={{ marginBottom: '16px' }}>
+              <label style={{ display: 'block', fontSize: '12px', fontWeight: '700', color: '#334155', marginBottom: '10px', textTransform: 'uppercase' }}>
+                Select Weekly Payment Day *
+              </label>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '14px' }}>
+                {WEEKLY_PAYMENT_DAYS.map((opt) => {
+                  const isSelected = weeklyPaymentDay === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setWeeklyPaymentDay(opt.value)}
+                      style={{
+                        padding: '9px 14px',
+                        borderRadius: '10px',
+                        fontSize: '13px',
+                        fontWeight: '700',
+                        cursor: 'pointer',
+                        border: '1.5px solid',
+                        borderColor: isSelected ? '#d97706' : '#e2e8f0',
+                        background: isSelected ? '#fef3c7' : '#f8fafc',
+                        color: isSelected ? '#b45309' : '#475569',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '12px',
+                  padding: '14px 16px',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '12px'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '12px', color: '#64748b', fontWeight: '600' }}>
+                    Live Schedule Preview (if vehicle assigned or renewed today)
+                  </div>
+                  <div style={{ fontSize: '14px', fontWeight: '800', color: '#0f172a', marginTop: '4px' }}>
+                    Next Due Date:{' '}
+                    <span style={{ color: '#d97706' }}>
+                      {computeNextWeeklyDueDate(new Date(), weeklyPaymentDay, 1).toLocaleDateString('en-IN', {
+                        weekday: 'long',
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                        timeZone: 'Asia/Kolkata'
+                      })}
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingBillingSettings}
+                  style={{
+                    background: '#d97706',
+                    color: 'white',
+                    border: 'none',
+                    padding: '11px 22px',
+                    borderRadius: '8px',
+                    fontSize: '13px',
+                    fontWeight: '700',
+                    cursor: savingBillingSettings ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    boxShadow: '0 2px 8px rgba(217, 119, 6, 0.25)'
+                  }}
+                >
+                  <Save size={15} />
+                  <span>{savingBillingSettings ? 'Saving...' : 'Save Weekly Payment Day'}</span>
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Battery Swap Settings Card */}
       {(activeTab === 'all' || activeTab === 'swap') && (

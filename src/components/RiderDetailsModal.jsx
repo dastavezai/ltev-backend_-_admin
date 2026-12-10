@@ -15,6 +15,32 @@ const getLocalDatetimeString = (dateObj = new Date()) => {
   return d.toISOString().slice(0, 16);
 };
 
+// Match a wallet_approvals request with its corresponding wallet_transactions ledger row
+// so settled payments are not rendered twice across Proofs and Ledger tables.
+const doesApprovalMatchTxn = (app, txn) => {
+  if (!app || !txn) return false;
+  const utrRaw = (app.utr || '').trim();
+  if (!utrRaw || ['N/A', 'NULL', 'NONE'].includes(utrRaw.toUpperCase())) return false;
+
+  const desc = (txn.description || '').trim();
+  const sameAmount = Math.abs(parseFloat(txn.amount || 0) - parseFloat(app.amount || 0)) < 0.01;
+
+  if (desc.includes(utrRaw)) return true;
+
+  const refMatch = utrRaw.match(/Ref:\s*([^\s|)]+)/i);
+  if (refMatch && sameAmount && desc.includes(refMatch[1])) return true;
+
+  const rntMatch = utrRaw.match(/RNT-\d+/i);
+  if (rntMatch && (desc.includes(rntMatch[0]) || txn.reference_id === rntMatch[0])) return true;
+
+  return false;
+};
+
+const resolveProofUrl = (proofImage) => {
+  if (!proofImage) return null;
+  return proofImage.startsWith('http') ? proofImage : `${import.meta.env.VITE_API_URL || ''}${proofImage}`;
+};
+
 export default function RiderDetailsModal({
   isOpen,
   onClose,
@@ -2052,9 +2078,21 @@ _Support: +91 78705 72429 | https://ltev.in_`;
                 {/* ======================================================== */}
                 {/* TAB 4: WALLET & PAYMENT APPROVALS                       */}
                 {/* ======================================================== */}
-                {activeTab === 'wallet' && (
+                {activeTab === 'wallet' && (() => {
+                  const txList = details.wallet_transactions || [];
+                  const approvalList = details.wallet_approvals || [];
+
+                  // Only show confirmation requests that still need action (pending/rejected)
+                  // or approved items that do not have a corresponding ledger entry yet.
+                  const actionableApprovals = approvalList.filter(app => {
+                    if (app.status !== 'success') return true;
+                    return !txList.some(txn => doesApprovalMatchTxn(app, txn));
+                  });
+
+                  return (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-                    {/* Payment Requests & Proof Screenshots */}
+                    {/* Payment Requests & Proof Screenshots (pending / rejected / unmatched only) */}
+                    {actionableApprovals.length > 0 && (
                     <div style={{ background: 'white', borderRadius: '16px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
                       <div style={{ padding: '14px 20px', background: '#fafafa', borderBottom: '1px solid #f1f5f9', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <div>
@@ -2062,7 +2100,7 @@ _Support: +91 78705 72429 | https://ltev.in_`;
                             Payment Confirmation Requests & Uploaded Proofs
                           </div>
                           <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
-                            Proofs uploaded by rider when paying via UPI or QR code.
+                            Pending or unposted UPI / QR confirmation proofs awaiting verification.
                           </div>
                         </div>
                         {pendingApprovalsCount > 0 && (
@@ -2083,15 +2121,8 @@ _Support: +91 78705 72429 | https://ltev.in_`;
                           </tr>
                         </thead>
                         <tbody>
-                          {(!details.wallet_approvals || details.wallet_approvals.length === 0) ? (
-                            <tr>
-                              <td colSpan={6} style={{ textAlign: 'center', padding: '30px', color: '#94a3b8', fontSize: '12px' }}>
-                                No payment confirmation requests submitted yet.
-                              </td>
-                            </tr>
-                          ) : (
-                            details.wallet_approvals.map(app => {
-                              const proofUrl = app.proof_image ? (app.proof_image.startsWith('http') ? app.proof_image : `${import.meta.env.VITE_API_URL || ''}${app.proof_image}`) : null;
+                          {actionableApprovals.map(app => {
+                              const proofUrl = resolveProofUrl(app.proof_image);
                               const hasValidUtr = app.utr && typeof app.utr === 'string' && app.utr.trim() !== '' && app.utr.trim().toUpperCase() !== 'N/A' && app.utr.trim().toLowerCase() !== 'null';
 
                               return (
@@ -2251,11 +2282,11 @@ _Support: +91 78705 72429 | https://ltev.in_`;
                                   </td>
                                 </tr>
                               );
-                            })
-                          )}
+                            })}
                         </tbody>
                       </table>
                     </div>
+                    )}
 
                     {/* Wallet Ledger */}
                     <div style={{ background: 'white', borderRadius: '16px', border: '1px solid #e2e8f0', overflow: 'hidden' }}>
@@ -2276,30 +2307,73 @@ _Support: +91 78705 72429 | https://ltev.in_`;
                           </tr>
                         </thead>
                         <tbody>
-                          {(!details.wallet_transactions || details.wallet_transactions.length === 0) ? (
+                          {txList.length === 0 ? (
                             <tr>
                               <td colSpan={5} style={{ textAlign: 'center', padding: '36px', color: '#94a3b8' }}>
                                 No wallet transactions recorded yet.
                               </td>
                             </tr>
                           ) : (
-                            details.wallet_transactions.map(txn => (
-                              <tr key={txn.id} style={{ borderBottom: '1px solid #f1f5f9', fontSize: '13px' }}>
+                            txList.map(txn => {
+                              const matchedApp = approvalList.find(app => app.status === 'success' && doesApprovalMatchTxn(app, txn));
+                              const proofUrl = resolveProofUrl(matchedApp?.proof_image);
+                              const isFailed = (txn.status || '').toLowerCase() === 'failed' || /\(failed\s*\/\s*incomplete\)/i.test(txn.description || '');
+
+                              return (
+                              <tr key={txn.id} style={{ borderBottom: '1px solid #f1f5f9', fontSize: '13px', opacity: isFailed ? 0.72 : 1 }}>
                                 <td style={{ padding: '12px 18px' }}>
-                                  <span style={{
-                                    display: 'inline-flex', alignItems: 'center', gap: '3px',
-                                    padding: '2px 7px', borderRadius: '5px', fontSize: '11px', fontWeight: '800', textTransform: 'uppercase',
-                                    background: txn.type === 'credit' ? '#dcfce7' : '#fee2e2',
-                                    color: txn.type === 'credit' ? '#15803d' : '#dc2626'
-                                  }}>
-                                    {txn.type === 'credit' ? <ArrowDownLeft size={11} /> : <ArrowUpRight size={11} />}
-                                    {txn.type}
-                                  </span>
+                                  {isFailed ? (
+                                    <span style={{
+                                      display: 'inline-flex', alignItems: 'center', gap: '3px',
+                                      padding: '2px 7px', borderRadius: '5px', fontSize: '11px', fontWeight: '800', textTransform: 'uppercase',
+                                      background: '#f1f5f9',
+                                      color: '#64748b'
+                                    }}>
+                                      <X size={11} /> FAILED
+                                    </span>
+                                  ) : (
+                                    <span style={{
+                                      display: 'inline-flex', alignItems: 'center', gap: '3px',
+                                      padding: '2px 7px', borderRadius: '5px', fontSize: '11px', fontWeight: '800', textTransform: 'uppercase',
+                                      background: txn.type === 'credit' ? '#dcfce7' : '#fee2e2',
+                                      color: txn.type === 'credit' ? '#15803d' : '#dc2626'
+                                    }}>
+                                      {txn.type === 'credit' ? <ArrowDownLeft size={11} /> : <ArrowUpRight size={11} />}
+                                      {txn.type}
+                                    </span>
+                                  )}
                                 </td>
-                                <td style={{ padding: '12px 18px', fontWeight: '800', color: txn.type === 'credit' ? '#15803d' : '#dc2626' }}>
-                                  {txn.type === 'credit' ? '+' : '-'}₹{parseFloat(txn.amount || 0).toLocaleString('en-IN')}
+                                <td style={{ padding: '12px 18px', fontWeight: '800', color: isFailed ? '#64748b' : (txn.type === 'credit' ? '#15803d' : '#dc2626') }}>
+                                  {isFailed ? '' : (txn.type === 'credit' ? '+' : '-')}₹{parseFloat(txn.amount || 0).toLocaleString('en-IN')}
                                 </td>
-                                <td style={{ padding: '12px 18px', color: '#0f172a' }}>{txn.description}</td>
+                                <td style={{ padding: '12px 18px', color: '#0f172a' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    {proofUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onPreviewDoc({ open: true, title: `Payment Proof #${matchedApp.id}`, url: proofUrl, riderName: rider.name })}
+                                        title="View Uploaded Image Proof"
+                                        style={{
+                                          width: '26px',
+                                          height: '26px',
+                                          borderRadius: '6px',
+                                          background: '#f1f5f9',
+                                          border: '1px solid #cbd5e1',
+                                          color: '#0284c7',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'center',
+                                          cursor: 'pointer',
+                                          padding: 0,
+                                          flexShrink: 0
+                                        }}
+                                      >
+                                        <Eye size={13} />
+                                      </button>
+                                    )}
+                                    <span>{txn.description}</span>
+                                  </div>
+                                </td>
                                 <td style={{ padding: '12px 18px', fontSize: '12px', color: '#64748b' }}>
                                   {new Date(txn.timestamp).toLocaleString('en-GB')}
                                 </td>
@@ -2332,13 +2406,15 @@ _Support: +91 78705 72429 | https://ltev.in_`;
                                   </div>
                                 </td>
                               </tr>
-                            ))
+                              );
+                            })
                           )}
                         </tbody>
                       </table>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* ======================================================== */}
                 {/* TAB 5: DIRECT NOTICES                                    */}

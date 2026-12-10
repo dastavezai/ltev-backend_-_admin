@@ -9,6 +9,7 @@ import {
 import axios from 'axios';
 import { useAuth } from '../context/AuthContext';
 import ReceiptModal from '../components/ReceiptModal';
+import { computeCycleNextDueDate, getWeeklyPaymentDayName } from '../utils/billingCycle';
 
 export default function Rentals() {
   const navigate = useNavigate();
@@ -31,6 +32,7 @@ export default function Rentals() {
   const [modalMode, setModalMode] = useState('create'); // 'create' | 'edit'
   const [editingRentalId, setEditingRentalId] = useState(null);
   const [submitting, setSubmitting] = useState(false);
+  const [weeklyPaymentDay, setWeeklyPaymentDay] = useState('tuesday');
 
   // Form State
   const [formData, setFormData] = useState({
@@ -62,7 +64,7 @@ export default function Rentals() {
   const fetchAuxData = async () => {
     if (!token) return;
     try {
-      const [vRes, uRes, pRes] = await Promise.all([
+      const [vRes, uRes, pRes, cfgRes] = await Promise.all([
         axios.get(`${import.meta.env.VITE_API_URL || ''}/api/vehicles`, {
           headers: { Authorization: `Bearer ${token}` }
         }),
@@ -71,11 +73,15 @@ export default function Rentals() {
         }),
         axios.get(`${import.meta.env.VITE_API_URL || ''}/api/plans`, {
           headers: { Authorization: `Bearer ${token}` }
-        })
+        }),
+        axios.get(`${import.meta.env.VITE_API_URL || ''}/api/config/public`).catch(() => ({ data: {} }))
       ]);
       setVehicles(vRes.data);
       setUsers(uRes.data);
       setPlans(pRes.data);
+      if (cfgRes?.data?.weekly_payment_day) {
+        setWeeklyPaymentDay(cfgRes.data.weekly_payment_day);
+      }
     } catch (error) {
       console.error('Error fetching auxiliary data:', error);
     }
@@ -125,9 +131,14 @@ export default function Rentals() {
     const pad = (n) => String(n).padStart(2, '0');
     const nowStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}T${pad(now.getHours())}:${pad(now.getMinutes())}`;
     
-    // Default next payment in 7 days
-    const nextPay = new Date();
-    nextPay.setDate(nextPay.getDate() + 7);
+    // Default next payment aligned with configured Weekly Payment Day (or plan type)
+    const defaultPlan = plans.length > 0 ? plans[0] : null;
+    const nextPay = computeCycleNextDueDate({
+      baseDate: now,
+      planType: defaultPlan?.type || 'weekly',
+      weeklyPaymentDay,
+      cyclesCount: 1
+    });
     const nextPayStr = `${nextPay.getFullYear()}-${pad(nextPay.getMonth() + 1)}-${pad(nextPay.getDate())}`;
 
     setFormData({
@@ -167,11 +178,21 @@ export default function Rentals() {
   // Plan selection helper
   const handlePlanChange = (planId) => {
     const selectedPlan = plans.find(p => String(p.id) === String(planId));
-    setFormData(prev => ({
-      ...prev,
-      plan_id: planId,
-      total_cost: selectedPlan ? selectedPlan.price : prev.total_cost
-    }));
+    setFormData(prev => {
+      const base = prev.start_time ? new Date(prev.start_time) : new Date();
+      const nextDue = computeCycleNextDueDate({
+        baseDate: isNaN(base.getTime()) ? new Date() : base,
+        planType: selectedPlan?.type || 'weekly',
+        weeklyPaymentDay,
+        cyclesCount: 1
+      });
+      return {
+        ...prev,
+        plan_id: planId,
+        total_cost: selectedPlan ? selectedPlan.price : prev.total_cost,
+        ...(modalMode === 'create' ? { next_payment_date: formatForDateLocal(nextDue.toISOString()) } : {})
+      };
+    });
   };
 
   // Form Submission
@@ -1206,9 +1227,28 @@ export default function Rentals() {
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
                 <div>
-                  <label style={{ display: 'block', fontSize: '13px', fontWeight: '700', color: '#334155', marginBottom: '6px' }}>
-                    Next Payment Due Date
-                  </label>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <label style={{ fontSize: '13px', fontWeight: '700', color: '#334155' }}>
+                      Next Payment Due Date
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const selectedPlan = plans.find(p => String(p.id) === String(formData.plan_id));
+                        const base = formData.start_time ? new Date(formData.start_time) : new Date();
+                        const snapped = computeCycleNextDueDate({
+                          baseDate: isNaN(base.getTime()) ? new Date() : base,
+                          planType: selectedPlan?.type || 'weekly',
+                          weeklyPaymentDay,
+                          cyclesCount: 1
+                        });
+                        setFormData(prev => ({ ...prev, next_payment_date: formatForDateLocal(snapped.toISOString()) }));
+                      }}
+                      style={{ background: '#fef3c7', border: '1px solid #fde68a', color: '#b45309', fontSize: '11px', fontWeight: '700', borderRadius: '6px', padding: '2px 8px', cursor: 'pointer' }}
+                    >
+                      Snap to {getWeeklyPaymentDayName(weeklyPaymentDay)}
+                    </button>
+                  </div>
                   <input
                     type="date"
                     value={formData.next_payment_date}

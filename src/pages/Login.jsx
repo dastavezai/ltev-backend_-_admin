@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
+import InstallAppButton from '../components/InstallAppButton';
 import { 
   Bike, 
   Lock, 
@@ -108,7 +109,8 @@ export default function Login() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '20px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <InstallAppButton />
           <a
             href="https://ltev.in"
             target="_blank"
