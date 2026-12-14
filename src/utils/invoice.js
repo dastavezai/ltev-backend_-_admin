@@ -1376,11 +1376,15 @@ const getCommonCSS = () => `
     padding-top: 10px;
   }
   @media print {
-    body { background: #ffffff !important; }
+    body {
+      background: #ffffff !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
     .action-bar { display: none !important; }
     @page {
       size: A4 portrait;
-      margin: 12mm 15mm;
+      margin: 10mm 12mm;
     }
     .invoice-wrapper {
       margin: 0 !important;
@@ -1388,13 +1392,40 @@ const getCommonCSS = () => `
       border: none !important;
       box-shadow: none !important;
       max-width: 100% !important;
-      min-height: 270mm !important;
-      display: flex !important;
-      flex-direction: column !important;
+      min-height: auto !important;
+      display: block !important;
+    }
+    .meta-grid {
+      padding: 10px 14px !important;
+      margin-bottom: 12px !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .table-container {
+      margin-bottom: 14px !important;
+    }
+    th, td {
+      padding: 8px 10px !important;
+    }
+    tr {
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .summary-grid {
+      margin-bottom: 14px !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
+    }
+    .totals-box,
+    .payment-notes {
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
     .invoice-bottom-section {
-      margin-top: auto !important;
-      padding-top: 26px !important;
+      margin-top: 16px !important;
+      padding-top: 10px !important;
+      break-inside: avoid;
+      page-break-inside: avoid;
     }
   }
 `;
