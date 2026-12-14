@@ -1075,15 +1075,22 @@ const getInvoiceScriptHTML = (refId, targetPhone = '') => `
   <script>
     function downloadPDF() {
       const element = document.getElementById('printable-invoice');
-      const opt = {
-        margin: [10, 10, 10, 10],
-        filename: 'LT_EV_${refId}.pdf',
-        image: { type: 'jpeg', quality: 0.98 },
-        html2canvas: { scale: 2, useCORS: true },
-        jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
-      };
-      if (window.html2pdf) {
-        html2pdf().set(opt).from(element).save();
+      if (window.html2pdf && element) {
+        element.classList.add('pdf-exporting');
+        const opt = {
+          margin: [4, 4, 4, 4],
+          filename: 'LT_EV_${refId}.pdf',
+          image: { type: 'jpeg', quality: 0.98 },
+          html2canvas: { scale: 2, useCORS: true, scrollY: 0 },
+          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' },
+          pagebreak: { mode: ['avoid-all', 'css', 'legacy'] }
+        };
+        html2pdf()
+          .set(opt)
+          .from(element)
+          .save()
+          .then(() => element.classList.remove('pdf-exporting'))
+          .catch(() => element.classList.remove('pdf-exporting'));
       } else {
         window.print();
       }
@@ -1185,6 +1192,21 @@ const getCommonCSS = () => `
     display: flex;
     flex-direction: column;
     box-sizing: border-box;
+  }
+  .invoice-wrapper.pdf-exporting {
+    margin: 0 !important;
+    padding: 14px 18px !important;
+    min-height: auto !important;
+    max-width: 794px !important;
+    width: 100% !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    display: block !important;
+  }
+  .invoice-wrapper.pdf-exporting .invoice-bottom-section {
+    margin-top: 16px !important;
+    padding-top: 10px !important;
   }
   .invoice-bottom-section {
     margin-top: auto;
@@ -1421,7 +1443,22 @@ const getCommonCSS = () => `
       break-inside: avoid;
       page-break-inside: avoid;
     }
-    .invoice-bottom-section {
+    .invoice-wrapper.pdf-exporting {
+    margin: 0 !important;
+    padding: 14px 18px !important;
+    min-height: auto !important;
+    max-width: 794px !important;
+    width: 100% !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    display: block !important;
+  }
+  .invoice-wrapper.pdf-exporting .invoice-bottom-section {
+    margin-top: 16px !important;
+    padding-top: 10px !important;
+  }
+  .invoice-bottom-section {
       margin-top: 16px !important;
       padding-top: 10px !important;
       break-inside: avoid;
