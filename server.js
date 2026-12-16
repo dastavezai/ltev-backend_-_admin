@@ -5437,6 +5437,123 @@ app.get('/api/rentals', authenticateToken, async (req, res) => {
 });
 
 // -------------------------------------------------------------
+// WEEKLY RENT SHEET API: All vehicles x weeks of selected month
+app.get('/api/rentals/weekly-sheet', authenticateToken, async (req, res) => {
+  try {
+    const nowIST = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+    const defaultMonth = `${nowIST.getFullYear()}-${String(nowIST.getMonth() + 1).padStart(2, '0')}`;
+    const monthParam = /^\d{4}-\d{2}$/.test(req.query.month || '') ? req.query.month : defaultMonth;
+    const [yearStr, monthStr] = monthParam.split('-');
+    const year = parseInt(yearStr, 10);
+    const monthIndex = parseInt(monthStr, 10) - 1; // 0-based
+    const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+
+    const weeks = [
+      { index: 0, label: 'Wk 1', range: '1–7', startDay: 1, endDay: 7 },
+      { index: 1, label: 'Wk 2', range: '8–14', startDay: 8, endDay: 14 },
+      { index: 2, label: 'Wk 3', range: '15–21', startDay: 15, endDay: 21 },
+      { index: 3, label: 'Wk 4', range: '22–28', startDay: 22, endDay: 28 },
+    ];
+    if (daysInMonth > 28) {
+      weeks.push({ index: 4, label: 'Wk 5', range: `29–${daysInMonth}`, startDay: 29, endDay: daysInMonth });
+    }
+
+    const monthStart = new Date(Date.UTC(year, monthIndex, 1, 0, 0, 0) - 5.5 * 3600 * 1000).toISOString();
+    const monthEnd = new Date(Date.UTC(year, monthIndex, daysInMonth, 23, 59, 59, 999) - 5.5 * 3600 * 1000).toISOString();
+
+    const [vehRes, payRes, activeRentalsRes] = await Promise.all([
+      pool.query('SELECT id, model, registration_number, status, location FROM vehicles ORDER BY id ASC'),
+      pool.query(`
+        SELECT rp.amount, rp.payment_date, r.vehicle_id
+        FROM rent_payments rp
+        JOIN rentals r ON r.id = rp.rental_id
+        WHERE r.vehicle_id IS NOT NULL AND rp.payment_date >= $1 AND rp.payment_date <= $2
+      `, [monthStart, monthEnd]),
+      pool.query(`
+        SELECT DISTINCT ON (LOWER(vehicle_id)) vehicle_id, next_payment_date, status
+        FROM rentals
+        WHERE vehicle_id IS NOT NULL AND status IN ('active', 'in_use')
+        ORDER BY LOWER(vehicle_id), id DESC
+      `)
+    ]);
+
+    const activeByVeh = new Map();
+    activeRentalsRes.rows.forEach(r => {
+      activeByVeh.set(String(r.vehicle_id).toLowerCase().trim(), r);
+    });
+
+    const paymentsByVeh = new Map();
+    payRes.rows.forEach(p => {
+      const key = String(p.vehicle_id).toLowerCase().trim();
+      if (!paymentsByVeh.has(key)) paymentsByVeh.set(key, []);
+      paymentsByVeh.get(key).push(p);
+    });
+
+    const vehiclesData = vehRes.rows.map(v => {
+      const vKeys = [v.id, v.model, v.registration_number]
+        .filter(Boolean)
+        .map(k => String(k).toLowerCase().trim());
+
+      const matchedPayments = [];
+      const seenKeys = new Set();
+      vKeys.forEach(k => {
+        if (!seenKeys.has(k) && paymentsByVeh.has(k)) {
+          seenKeys.add(k);
+          matchedPayments.push(...paymentsByVeh.get(k));
+        }
+      });
+
+      let activeRental = null;
+      for (const k of vKeys) {
+        if (activeByVeh.has(k)) {
+          activeRental = activeByVeh.get(k);
+          break;
+        }
+      }
+
+      const weekCells = weeks.map(w => {
+        let amt = 0;
+        let count = 0;
+        matchedPayments.forEach(p => {
+          const d = new Date(new Date(p.payment_date).getTime() + 5.5 * 3600 * 1000);
+          const day = d.getUTCDate();
+          if (day >= w.startDay && day <= w.endDay) {
+            amt += parseFloat(p.amount || 0);
+            count += 1;
+          }
+        });
+        return {
+          index: w.index,
+          paid: count > 0,
+          amount: amt,
+          count
+        };
+      });
+
+      const totalPaid = weekCells.reduce((s, c) => s + c.amount, 0);
+      return {
+        id: v.id,
+        model: v.model,
+        registration_number: v.registration_number,
+        status: v.status,
+        next_payment_date: activeRental?.next_payment_date || null,
+        weeks: weekCells,
+        totalPaid
+      };
+    });
+
+    res.json({
+      month: monthParam,
+      weeks,
+      vehicles: vehiclesData
+    });
+  } catch (err) {
+    console.error('Error fetching weekly rent sheet:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// -------------------------------------------------------------
 // CURRENT RENT API: Week-wise and Month-wise fleet rental tracking
 // -------------------------------------------------------------
 app.get('/api/current-rent', authenticateToken, async (req, res) => {

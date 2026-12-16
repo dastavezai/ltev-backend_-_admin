@@ -156,6 +156,23 @@ export default function ManagementDashboard() {
   // TAB 2: RENT & PAYMENTS STATE
   // -------------------------------------------------------------
   const [rentFilter, setRentFilter] = useState('all'); // 'all' | 'weekly' | 'monthly' | 'overdue' | 'due_soon' | 'off_cycle'
+  const [rentViewMode, setRentViewMode] = useState('list'); // 'list' | 'weekly_sheet'
+  const [weeklySheetMonth, setWeeklySheetMonth] = useState(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  });
+  const [weeklySheetData, setWeeklySheetData] = useState({ month: '', weeks: [], vehicles: [] });
+  const [loadingWeeklySheet, setLoadingWeeklySheet] = useState(false);
+  useEffect(() => {
+    if (activeTab === 'rent' && rentViewMode === 'weekly_sheet' && token) {
+      setLoadingWeeklySheet(true);
+      axios.get(`${API_BASE}/api/rentals/weekly-sheet?month=${weeklySheetMonth}`, authHeaders)
+        .then(res => setWeeklySheetData(res.data || { month: weeklySheetMonth, weeks: [], vehicles: [] }))
+        .catch(err => console.error('Error fetching weekly rent sheet:', err))
+        .finally(() => setLoadingWeeklySheet(false));
+    }
+  }, [activeTab, rentViewMode, weeklySheetMonth, token]);
+
   const [rentPaymentModalOpen, setRentPaymentModalOpen] = useState(false);
   const [selectedRentalForPayment, setSelectedRentalForPayment] = useState(null);
   const [rentPaymentForm, setRentPaymentForm] = useState({
@@ -3880,7 +3897,168 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
       {/* ============================================================ */}
       {activeTab === 'rent' && (
         <div style={{ background: 'white', border: '1px solid #e2e8f0', borderRadius: '10px', overflow: 'hidden' }}>
-          
+
+          {/* Top Sub-Tab Switcher: Active Rentals vs Weekly Payment Sheet */}
+          <div style={{ padding: '10px 18px', borderBottom: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setRentViewMode('list')}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: '6px',
+                  border: '1px solid',
+                  borderColor: rentViewMode === 'list' ? '#0284c7' : '#cbd5e1',
+                  background: rentViewMode === 'list' ? '#0284c7' : 'white',
+                  color: rentViewMode === 'list' ? 'white' : '#475569',
+                  fontSize: '12.5px',
+                  fontWeight: '700',
+                  cursor: 'pointer'
+                }}
+              >
+                Active Rentals
+              </button>
+              <button
+                type="button"
+                onClick={() => setRentViewMode('weekly_sheet')}
+                style={{
+                  padding: '6px 14px',
+                  borderRadius: '6px',
+                  border: '1px solid',
+                  borderColor: rentViewMode === 'weekly_sheet' ? '#16a34a' : '#cbd5e1',
+                  background: rentViewMode === 'weekly_sheet' ? '#16a34a' : 'white',
+                  color: rentViewMode === 'weekly_sheet' ? 'white' : '#475569',
+                  fontSize: '12.5px',
+                  fontWeight: '700',
+                  cursor: 'pointer'
+                }}
+              >
+                Weekly Payment Sheet
+              </button>
+            </div>
+
+            {rentViewMode === 'weekly_sheet' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const [y, m] = weeklySheetMonth.split('-').map(Number);
+                    const prev = new Date(y, m - 2, 1);
+                    setWeeklySheetMonth(`${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`);
+                  }}
+                  style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}
+                >
+                  ◀ Prev
+                </button>
+                <input
+                  type="month"
+                  value={weeklySheetMonth}
+                  onChange={(e) => e.target.value && setWeeklySheetMonth(e.target.value)}
+                  style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12.5px', fontWeight: '600', color: '#0f172a' }}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const [y, m] = weeklySheetMonth.split('-').map(Number);
+                    const next = new Date(y, m, 1);
+                    setWeeklySheetMonth(`${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`);
+                  }}
+                  style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', background: 'white', cursor: 'pointer', fontSize: '12px', fontWeight: '600' }}
+                >
+                  Next ▶
+                </button>
+                <div style={{ position: 'relative', width: '180px' }}>
+                  <Search size={14} color="#94a3b8" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                  <input
+                    type="text"
+                    placeholder="Search EV..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    style={{ padding: '5px 10px 5px 30px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '12px', width: '100%', boxSizing: 'border-box' }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {rentViewMode === 'weekly_sheet' ? (
+            <div style={{ overflowX: 'auto' }}>
+              {loadingWeeklySheet ? (
+                <div style={{ padding: '40px', textAlign: 'center', color: '#64748b', fontSize: '13px' }}>
+                  Loading weekly payment sheet...
+                </div>
+              ) : (
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px', minWidth: '720px' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #e2e8f0', background: '#f8fafc', color: '#64748b', fontSize: '12px', fontWeight: '700' }}>
+                      <th style={{ padding: '10px 14px' }}>Vehicle</th>
+                      <th style={{ padding: '10px 14px', minWidth: '180px' }}>Payment Tail / Status</th>
+                      {(weeklySheetData.weeks || []).map(w => (
+                        <th key={w.index} style={{ padding: '10px 12px', textAlign: 'center' }}>
+                          <div>{w.label}</div>
+                          <div style={{ fontSize: '10px', fontWeight: '500', color: '#94a3b8' }}>Day {w.range}</div>
+                        </th>
+                      ))}
+                      <th style={{ padding: '10px 14px', textAlign: 'right' }}>Month Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(weeklySheetData.vehicles || [])
+                      .filter(v => {
+                        if (!searchQuery) return true;
+                        const q = searchQuery.toLowerCase().trim();
+                        return getVehicleCode(v).toLowerCase().includes(q) || String(v.id || '').toLowerCase().includes(q) || String(v.model || '').toLowerCase().includes(q);
+                      })
+                      .map(v => {
+                        const paidWeeksCount = (v.weeks || []).filter(c => c.paid).length;
+                        const totalWeeks = (v.weeks || []).length || 4;
+                        const pct = Math.round((paidWeeksCount / totalWeeks) * 100);
+                        const now = Date.now();
+                        const nextDueMs = v.next_payment_date ? new Date(v.next_payment_date).getTime() : null;
+                        const isOverdue = nextDueMs !== null && nextDueMs < now;
+                        const isDueSoon = nextDueMs !== null && !isOverdue && (nextDueMs - now) <= 48 * 3600 * 1000;
+                        const tailColor = isOverdue ? '#ef4444' : isDueSoon ? '#f59e0b' : '#16a34a';
+                        const statusText = isOverdue ? 'Pending' : isDueSoon ? 'Due Soon' : (paidWeeksCount > 0 ? 'On Track' : 'No Payment');
+
+                        return (
+                          <tr key={v.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '10px 14px', fontWeight: '700', color: '#0f172a' }}>
+                              🛵 {getVehicleCode(v)}
+                            </td>
+                            <td style={{ padding: '10px 14px' }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <div style={{ flex: 1, height: '8px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
+                                  <div style={{ width: `${Math.max(pct, isOverdue || isDueSoon ? 18 : 0)}%`, height: '100%', background: tailColor, borderRadius: '999px', transition: 'width 0.3s ease' }} />
+                                </div>
+                                <span style={{ fontSize: '11px', fontWeight: '700', color: tailColor, minWidth: '64px', textAlign: 'right' }}>
+                                  {statusText}
+                                </span>
+                              </div>
+                            </td>
+                            {(v.weeks || []).map(cell => (
+                              <td key={cell.index} style={{ padding: '8px 12px', textAlign: 'center', verticalAlign: 'middle' }}>
+                                {cell.paid ? (
+                                  <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '2px' }}>
+                                    <span style={{ color: '#16a34a', fontWeight: '800', fontSize: '15px', lineHeight: 1 }}>✓</span>
+                                    <span style={{ fontSize: '11px', fontWeight: '700', color: '#0f172a' }}>₹{cell.amount.toLocaleString('en-IN')}</span>
+                                  </div>
+                                ) : (
+                                  <span style={{ color: '#cbd5e1', fontSize: '13px' }}>—</span>
+                                )}
+                              </td>
+                            ))}
+                            <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: '700', color: v.totalPaid > 0 ? '#16a34a' : '#94a3b8' }}>
+                              ₹{(v.totalPaid || 0).toLocaleString('en-IN')}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          ) : (
+            <>
           {/* Header & Sub-filters */}
           <div style={{ padding: '14px 18px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
             <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -4211,6 +4389,8 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
               })
             )}
           </div>
+            </>
+          )}
         </div>
       )}
 
