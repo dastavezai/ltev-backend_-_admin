@@ -5827,7 +5827,11 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
         const isDirectMode = createBookingForm.booking_type === 'direct';
         const totalPaid = createBookingPaymentRows.reduce((sum, r) => sum + (parseFloat(r.amount) || 0), 0);
         const selectedPlan = plans.find(p => String(p.id) === String(createBookingForm.plan_id));
-        const planPrice = selectedPlan ? parseFloat(selectedPlan.price || 0) : 1600;
+        const basePlanPrice = selectedPlan ? parseFloat(selectedPlan.price || 0) : 1600;
+        const cycleDaysNum = isDirectMode && createBookingForm.cycle_days ? Math.max(1, parseInt(createBookingForm.cycle_days, 10) || 7) : 7;
+        const planPrice = isDirectMode && cycleDaysNum !== 7
+          ? Math.round((basePlanPrice / 7) * cycleDaysNum)
+          : basePlanPrice;
         const targetDeposit = createBookingForm.security_deposit !== '' && !isNaN(parseFloat(createBookingForm.security_deposit))
           ? Math.max(0, parseFloat(createBookingForm.security_deposit))
           : (selectedPlan ? parseFloat(selectedPlan.security_deposit ?? 3500) : 3500);
