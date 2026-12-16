@@ -5448,29 +5448,54 @@ app.get('/api/rentals/weekly-sheet', authenticateToken, async (req, res) => {
     const monthIndex = parseInt(monthStr, 10) - 1; // 0-based
     const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
 
-    const weeks = [
-      { index: 0, label: 'Wk 1', range: '1–7', startDay: 1, endDay: 7 },
-      { index: 1, label: 'Wk 2', range: '8–14', startDay: 8, endDay: 14 },
-      { index: 2, label: 'Wk 3', range: '15–21', startDay: 15, endDay: 21 },
-      { index: 3, label: 'Wk 4', range: '22–28', startDay: 22, endDay: 28 },
-    ];
-    if (daysInMonth > 28) {
-      weeks.push({ index: 4, label: 'Wk 5', range: `29–${daysInMonth}`, startDay: 29, endDay: daysInMonth });
-    }
+    const firstOfMonth = new Date(Date.UTC(year, monthIndex, 1));
+    const dayOfWeek = firstOfMonth.getUTCDay(); // 0=Sun, 1=Mon, ...
+    const diffToMonday = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const gridStart = new Date(Date.UTC(year, monthIndex, 1 + diffToMonday));
 
-    const monthStart = new Date(Date.UTC(year, monthIndex, 1, 0, 0, 0) - 5.5 * 3600 * 1000).toISOString();
-    const monthEnd = new Date(Date.UTC(year, monthIndex, daysInMonth, 23, 59, 59, 999) - 5.5 * 3600 * 1000).toISOString();
+    const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const fmtShort = (d) => `${d.getUTCDate()} ${shortMonths[d.getUTCMonth()]}`;
 
-    const [vehRes, payRes, activeRentalsRes] = await Promise.all([
+    const weeks = Array.from({ length: 6 }, (_, i) => {
+      const start = new Date(gridStart.getTime() + i * 7 * 86400000);
+      const end = new Date(start.getTime() + 6 * 86400000);
+      return {
+        index: i,
+        label: `Week ${i + 1}`,
+        range: `${fmtShort(start)} – ${fmtShort(end)}`,
+        startMs: start.getTime() - 5.5 * 3600 * 1000,
+        endMs: end.getTime() + (24 * 3600 * 1000 - 1) - 5.5 * 3600 * 1000,
+        startIso: start.toISOString().slice(0, 10),
+        endIso: end.toISOString().slice(0, 10)
+      };
+    });
+
+    const rangeStartIso = weeks[0].startIso;
+    const rangeEndIso = weeks[5].endIso;
+    const rangeStartMs = weeks[0].startMs;
+    const rangeEndMs = weeks[5].endMs;
+
+    const [vehRes, txnRes, rentalsRes, activeRentalsRes] = await Promise.all([
       pool.query('SELECT id, model, registration_number, status, location FROM vehicles ORDER BY id ASC'),
       pool.query(`
-        SELECT rp.amount, rp.payment_date, r.vehicle_id
-        FROM rent_payments rp
-        JOIN rentals r ON r.id = rp.rental_id
-        WHERE r.vehicle_id IS NOT NULL AND rp.payment_date >= $1 AND rp.payment_date <= $2
-      `, [monthStart, monthEnd]),
+        SELECT DISTINCT ON (t.id) t.id as txn_id, t.amount, t.date as payment_date, r.vehicle_id
+        FROM transactions t
+        JOIN rentals r ON r.user_id = t.user_id AND r.vehicle_id IS NOT NULL AND r.status != 'cancelled'
+        WHERE LOWER(COALESCE(t.status, '')) IN ('completed', 'paid', 'success', 'approved')
+          AND LOWER(COALESCE(t.type, '')) NOT LIKE '%deposit%'
+          AND LOWER(COALESCE(t.type, '')) NOT LIKE '%recharge%'
+          AND t.amount > 0
+          AND t.date >= $1::date AND t.date <= $2::date
+        ORDER BY t.id, r.id DESC
+      `, [rangeStartIso, rangeEndIso]).catch(() => ({ rows: [] })),
       pool.query(`
-        SELECT DISTINCT ON (LOWER(vehicle_id)) vehicle_id, next_payment_date, status
+        SELECT r.id, r.vehicle_id, r.last_payment_date, r.start_time, r.total_cost, r.rent_cycle_amount, r.remarks, p.price as plan_price
+        FROM rentals r
+        LEFT JOIN plans p ON p.id = r.plan_id
+        WHERE r.vehicle_id IS NOT NULL AND r.status != 'cancelled'
+      `),
+      pool.query(`
+        SELECT DISTINCT ON (LOWER(vehicle_id)) vehicle_id, next_payment_date, last_payment_date, total_cost, status
         FROM rentals
         WHERE vehicle_id IS NOT NULL AND status IN ('active', 'in_use')
         ORDER BY LOWER(vehicle_id), id DESC
@@ -5483,10 +5508,55 @@ app.get('/api/rentals/weekly-sheet', authenticateToken, async (req, res) => {
     });
 
     const paymentsByVeh = new Map();
-    payRes.rows.forEach(p => {
-      const key = String(p.vehicle_id).toLowerCase().trim();
+    const seenPaymentKeys = new Set();
+    const addPayment = (vehId, paymentDate, amount) => {
+      if (!vehId || !paymentDate || !amount) return;
+      const key = String(vehId).toLowerCase().trim();
+      const d = new Date(new Date(paymentDate).getTime() + 5.5 * 3600 * 1000);
+      const dayKey = `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
+      const amtNum = parseFloat(amount);
+      const dedupKey = `${key}|${dayKey}|${amtNum}`;
+      if (seenPaymentKeys.has(dedupKey)) return;
+      seenPaymentKeys.add(dedupKey);
       if (!paymentsByVeh.has(key)) paymentsByVeh.set(key, []);
-      paymentsByVeh.get(key).push(p);
+      paymentsByVeh.get(key).push({ payment_date: paymentDate, amount: amtNum });
+    };
+
+    txnRes.rows.forEach(p => addPayment(p.vehicle_id, p.payment_date, p.amount));
+
+    // Also parse audit remarks (e.g. "UPI Received ₹1600 (1 wk) on 25/11/2026"), start_time initial rent, & last_payment_date
+    rentalsRes.rows.forEach(r => {
+      let parsedFromRemarks = false;
+      if (r.remarks) {
+        const regex = /Received\s*₹\s*([\d,.]+)[^|]*?\bon\s+(\d{1,2})\/(\d{1,2})\/(\d{4})/gi;
+        let match;
+        while ((match = regex.exec(r.remarks)) !== null) {
+          const amt = parseFloat(match[1].replace(/,/g, ''));
+          const dd = parseInt(match[2], 10);
+          const mm = parseInt(match[3], 10);
+          const yyyy = parseInt(match[4], 10);
+          const payTime = Date.UTC(yyyy, mm - 1, dd, 6, 30, 0);
+          if (payTime >= rangeStartMs && payTime <= rangeEndMs && amt > 0) {
+            addPayment(r.vehicle_id, new Date(payTime), amt);
+            parsedFromRemarks = true;
+          }
+        }
+      }
+      if (r.start_time) {
+        const startMs = new Date(r.start_time).getTime();
+        if (startMs >= rangeStartMs && startMs <= rangeEndMs) {
+          const initialRent = parseFloat(r.rent_cycle_amount || 0) || (parseFloat(r.total_cost || 0) > 0 && parseFloat(r.total_cost || 0) <= 3000 ? parseFloat(r.total_cost || 0) : 0);
+          if (initialRent > 0) {
+            addPayment(r.vehicle_id, r.start_time, initialRent);
+          }
+        }
+      }
+      if (!parsedFromRemarks && r.last_payment_date) {
+        const payMs = new Date(r.last_payment_date).getTime();
+        if (payMs >= rangeStartMs && payMs <= rangeEndMs) {
+          addPayment(r.vehicle_id, r.last_payment_date, parseFloat(r.plan_price || 1600));
+        }
+      }
     });
 
     const vehiclesData = vehRes.rows.map(v => {
@@ -5511,13 +5581,21 @@ app.get('/api/rentals/weekly-sheet', authenticateToken, async (req, res) => {
         }
       }
 
+      const paymentsByDay = {};
+      matchedPayments.forEach(p => {
+        const d = new Date(new Date(p.payment_date).getTime() + 5.5 * 3600 * 1000);
+        const day = d.getUTCDate();
+        if (day >= 1 && day <= daysInMonth) {
+          paymentsByDay[day] = (paymentsByDay[day] || 0) + parseFloat(p.amount || 0);
+        }
+      });
+
       const weekCells = weeks.map(w => {
         let amt = 0;
         let count = 0;
         matchedPayments.forEach(p => {
-          const d = new Date(new Date(p.payment_date).getTime() + 5.5 * 3600 * 1000);
-          const day = d.getUTCDate();
-          if (day >= w.startDay && day <= w.endDay) {
+          const pMs = new Date(p.payment_date).getTime();
+          if (pMs >= w.startMs && pMs <= w.endMs) {
             amt += parseFloat(p.amount || 0);
             count += 1;
           }
@@ -5530,13 +5608,14 @@ app.get('/api/rentals/weekly-sheet', authenticateToken, async (req, res) => {
         };
       });
 
-      const totalPaid = weekCells.reduce((s, c) => s + c.amount, 0);
+      const totalPaid = Object.values(paymentsByDay).reduce((s, a) => s + a, 0);
       return {
         id: v.id,
         model: v.model,
         registration_number: v.registration_number,
         status: v.status,
         next_payment_date: activeRental?.next_payment_date || null,
+        paymentsByDay,
         weeks: weekCells,
         totalPaid
       };
@@ -5544,6 +5623,7 @@ app.get('/api/rentals/weekly-sheet', authenticateToken, async (req, res) => {
 
     res.json({
       month: monthParam,
+      daysInMonth,
       weeks,
       vehicles: vehiclesData
     });

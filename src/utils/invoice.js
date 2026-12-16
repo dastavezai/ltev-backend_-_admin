@@ -79,8 +79,8 @@ export const getInvoiceHTML = (templateType = 'advance_booking', data = {}) => {
 
   // Standard Company Meta
   const companyLegal = 'Wheely Buzz Localtoto Transport Solution Private Limited';
-  const companyAddress = 'Rukanpura, Bailey Road, Patna - 800014 | Helpline: +91 78705 7249';
-  const helplinePhone = '+91 78705 7249';
+  const companyAddress = 'Rukanpura, Bailey Road, Patna - 800014 | Helpline: +91 78705 72429';
+  const helplinePhone = '+91 78705 72429';
 
   // ============================================================
   // 1. ADVANCE BOOKING RECEIPT TEMPLATE (BKG)
@@ -1065,7 +1065,7 @@ const getInvoiceFooterHTML = (companyLegal) => `
     </div>
 
     <div class="footer-note">
-      ${companyLegal} • www.ltev.in • Helpline: +91 78705 7249
+      ${companyLegal} • www.ltev.in • Helpline: +91 78705 72429
     </div>
   </div>
 `;

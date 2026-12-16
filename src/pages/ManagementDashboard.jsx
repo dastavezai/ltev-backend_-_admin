@@ -3988,18 +3988,31 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                   Loading weekly payment sheet...
                 </div>
               ) : (
-                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px', minWidth: '720px' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '13px', minWidth: '820px' }}>
                   <thead>
-                    <tr style={{ borderBottom: '1px solid #e2e8f0', background: '#f8fafc', color: '#64748b', fontSize: '12px', fontWeight: '700' }}>
-                      <th style={{ padding: '10px 14px' }}>Vehicle</th>
-                      <th style={{ padding: '10px 14px', minWidth: '180px' }}>Payment Tail / Status</th>
-                      {(weeklySheetData.weeks || []).map(w => (
-                        <th key={w.index} style={{ padding: '10px 12px', textAlign: 'center' }}>
-                          <div>{w.label}</div>
-                          <div style={{ fontSize: '10px', fontWeight: '500', color: '#94a3b8' }}>Day {w.range}</div>
-                        </th>
-                      ))}
-                      <th style={{ padding: '10px 14px', textAlign: 'right' }}>Month Total</th>
+                    <tr style={{ borderBottom: '2px solid #cbd5e1', background: '#f8fafc', color: '#64748b', fontSize: '12px', fontWeight: '700' }}>
+                      <th style={{ padding: '10px 14px', position: 'sticky', left: 0, background: '#f8fafc', zIndex: 2, borderRight: '2px solid #cbd5e1' }}>Vehicle</th>
+                      {(weeklySheetData.weeks || []).map(w => {
+                        const nowMs = Date.now();
+                        const isCurrentWeek = w.startMs && w.endMs && nowMs >= w.startMs && nowMs <= w.endMs;
+                        return (
+                          <th
+                            key={w.index}
+                            style={{
+                              padding: '10px 12px',
+                              textAlign: 'center',
+                              borderRight: '1px solid #cbd5e1',
+                              background: isCurrentWeek ? '#e0f2fe' : (w.index % 2 === 0 ? '#f8fafc' : '#f1f5f9'),
+                              color: isCurrentWeek ? '#0369a1' : '#475569',
+                              minWidth: '105px'
+                            }}
+                          >
+                            <div>{w.label}</div>
+                            <div style={{ fontSize: '10.5px', fontWeight: '600', color: isCurrentWeek ? '#0284c7' : '#64748b', marginTop: '2px' }}>{w.range}</div>
+                          </th>
+                        );
+                      })}
+                      <th style={{ padding: '10px 14px', textAlign: 'right', background: '#f8fafc', borderLeft: '1px solid #cbd5e1' }}>Total</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -4010,44 +4023,38 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                         return getVehicleCode(v).toLowerCase().includes(q) || String(v.id || '').toLowerCase().includes(q) || String(v.model || '').toLowerCase().includes(q);
                       })
                       .map(v => {
-                        const paidWeeksCount = (v.weeks || []).filter(c => c.paid).length;
-                        const totalWeeks = (v.weeks || []).length || 4;
-                        const pct = Math.round((paidWeeksCount / totalWeeks) * 100);
-                        const now = Date.now();
-                        const nextDueMs = v.next_payment_date ? new Date(v.next_payment_date).getTime() : null;
-                        const isOverdue = nextDueMs !== null && nextDueMs < now;
-                        const isDueSoon = nextDueMs !== null && !isOverdue && (nextDueMs - now) <= 48 * 3600 * 1000;
-                        const tailColor = isOverdue ? '#ef4444' : isDueSoon ? '#f59e0b' : '#16a34a';
-                        const statusText = isOverdue ? 'Pending' : isDueSoon ? 'Due Soon' : (paidWeeksCount > 0 ? 'On Track' : 'No Payment');
-
                         return (
-                          <tr key={v.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                            <td style={{ padding: '10px 14px', fontWeight: '700', color: '#0f172a' }}>
+                          <tr key={v.id} style={{ borderBottom: '1px solid #e2e8f0' }}>
+                            <td style={{ padding: '10px 14px', fontWeight: '700', color: '#0f172a', position: 'sticky', left: 0, background: 'white', zIndex: 1, borderRight: '2px solid #cbd5e1' }}>
                               🛵 {getVehicleCode(v)}
                             </td>
-                            <td style={{ padding: '10px 14px' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <div style={{ flex: 1, height: '8px', background: '#e2e8f0', borderRadius: '999px', overflow: 'hidden' }}>
-                                  <div style={{ width: `${Math.max(pct, isOverdue || isDueSoon ? 18 : 0)}%`, height: '100%', background: tailColor, borderRadius: '999px', transition: 'width 0.3s ease' }} />
-                                </div>
-                                <span style={{ fontSize: '11px', fontWeight: '700', color: tailColor, minWidth: '64px', textAlign: 'right' }}>
-                                  {statusText}
-                                </span>
-                              </div>
-                            </td>
-                            {(v.weeks || []).map(cell => (
-                              <td key={cell.index} style={{ padding: '8px 12px', textAlign: 'center', verticalAlign: 'middle' }}>
-                                {cell.paid ? (
-                                  <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '2px' }}>
-                                    <span style={{ color: '#16a34a', fontWeight: '800', fontSize: '15px', lineHeight: 1 }}>✓</span>
-                                    <span style={{ fontSize: '11px', fontWeight: '700', color: '#0f172a' }}>₹{cell.amount.toLocaleString('en-IN')}</span>
-                                  </div>
-                                ) : (
-                                  <span style={{ color: '#cbd5e1', fontSize: '13px' }}>—</span>
-                                )}
-                              </td>
-                            ))}
-                            <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: '700', color: v.totalPaid > 0 ? '#16a34a' : '#94a3b8' }}>
+                            {(v.weeks || []).map(cell => {
+                              const wMeta = (weeklySheetData.weeks || [])[cell.index];
+                              const nowMs = Date.now();
+                              const isCurrentWeek = wMeta && wMeta.startMs && wMeta.endMs && nowMs >= wMeta.startMs && nowMs <= wMeta.endMs;
+                              return (
+                                <td
+                                  key={cell.index}
+                                  style={{
+                                    padding: '8px 12px',
+                                    textAlign: 'center',
+                                    verticalAlign: 'middle',
+                                    borderRight: '1px solid #e2e8f0',
+                                    background: isCurrentWeek ? '#f0f9ff' : (cell.index % 2 === 0 ? '#ffffff' : '#f8fafc')
+                                  }}
+                                >
+                                  {cell.paid ? (
+                                    <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '2px' }}>
+                                      <span style={{ color: '#16a34a', fontWeight: '800', fontSize: '15px', lineHeight: 1 }}>✓</span>
+                                      <span style={{ fontSize: '11px', fontWeight: '700', color: '#0f172a' }}>₹{cell.amount.toLocaleString('en-IN')}</span>
+                                    </div>
+                                  ) : (
+                                    <span style={{ color: '#cbd5e1', fontSize: '13px' }}>—</span>
+                                  )}
+                                </td>
+                              );
+                            })}
+                            <td style={{ padding: '10px 14px', textAlign: 'right', fontWeight: '700', color: v.totalPaid > 0 ? '#16a34a' : '#94a3b8', borderLeft: '1px solid #cbd5e1' }}>
                               ₹{(v.totalPaid || 0).toLocaleString('en-IN')}
                             </td>
                           </tr>
@@ -4565,6 +4572,34 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                                 }}
                               >
                                 Advance
+                              </button>
+                              <button
+                                onClick={async () => {
+                                  if (!window.confirm(`Cancel handover/rental for ${bkg.user_name || 'Rider'} (${getVehicleCode(bkg.vehicle_id)})? The EV will be marked available.`)) return;
+                                  try {
+                                    await axios.post(`${API_BASE}/api/rentals/${bkg.id}/cancel`, {}, authHeaders);
+                                    alert('Handover / Rental cancelled successfully.');
+                                    fetchOperationsData();
+                                  } catch (err) {
+                                    alert('Failed to cancel: ' + (err.response?.data?.error || err.message));
+                                  }
+                                }}
+                                title="Cancel Handover / Rental"
+                                style={{
+                                  background: '#fef2f2',
+                                  color: '#dc2626',
+                                  border: '1px solid #fecaca',
+                                  padding: '5px 8px',
+                                  borderRadius: '4px',
+                                  fontSize: '11px',
+                                  fontWeight: '700',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px'
+                                }}
+                              >
+                                Cancel
                               </button>
                             </>
                           ) : (
@@ -6256,6 +6291,37 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                           />
                         </div>
                       )}
+
+                      <div className="mgmt-form-grid-2" style={{ gap: '10px', marginTop: '4px' }}>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '11.5px', fontWeight: '600', color: '#475569', marginBottom: '4px' }}>
+                            Advance Booking Amount (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            placeholder="e.g. 1500 (optional)"
+                            value={createBookingForm.advance_booking_amount || ''}
+                            onChange={(e) => setCreateBookingForm(prev => ({ ...prev, advance_booking_amount: e.target.value }))}
+                            style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', boxSizing: 'border-box' }}
+                          />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '11.5px', fontWeight: '600', color: '#475569', marginBottom: '4px' }}>
+                            Manage Weekly Cycle
+                          </label>
+                          <select
+                            value={createBookingForm.weekly_cycles || '1'}
+                            onChange={(e) => setCreateBookingForm(prev => ({ ...prev, weekly_cycles: e.target.value }))}
+                            style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', background: 'white', boxSizing: 'border-box' }}
+                          >
+                            <option value="1">1 Week (7 Days)</option>
+                            <option value="2">2 Weeks (14 Days)</option>
+                            <option value="3">3 Weeks (21 Days)</option>
+                            <option value="4">4 Weeks (28 Days)</option>
+                          </select>
+                        </div>
+                      </div>
                     </div>
                   )}
 
