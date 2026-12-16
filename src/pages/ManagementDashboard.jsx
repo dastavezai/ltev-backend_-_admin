@@ -6308,18 +6308,17 @@ _Support: +91 78705 72429 | LocalToto Workshop Patna_`;
                         </div>
                         <div>
                           <label style={{ display: 'block', fontSize: '11.5px', fontWeight: '600', color: '#475569', marginBottom: '4px' }}>
-                            Manage Weekly Cycle
+                            Cycle Duration (Days)
                           </label>
-                          <select
-                            value={createBookingForm.weekly_cycles || '1'}
-                            onChange={(e) => setCreateBookingForm(prev => ({ ...prev, weekly_cycles: e.target.value }))}
+                          <input
+                            type="number"
+                            min="1"
+                            max="365"
+                            placeholder="e.g. 4, 5, 7, 14"
+                            value={createBookingForm.cycle_days ?? '7'}
+                            onChange={(e) => setCreateBookingForm(prev => ({ ...prev, cycle_days: e.target.value }))}
                             style={{ width: '100%', padding: '7px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', background: 'white', boxSizing: 'border-box' }}
-                          >
-                            <option value="1">1 Week (7 Days)</option>
-                            <option value="2">2 Weeks (14 Days)</option>
-                            <option value="3">3 Weeks (21 Days)</option>
-                            <option value="4">4 Weeks (28 Days)</option>
-                          </select>
+                          />
                         </div>
                       </div>
                     </div>

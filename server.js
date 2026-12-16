@@ -3807,8 +3807,26 @@ app.post('/api/rentals/:id/cancel', authenticateToken, async (req, res) => {
       await client.query("UPDATE vehicles SET status = 'available' WHERE id = $1", [rental.vehicle_id]);
     }
 
-    // Mark rental as cancelled
-    await client.query("UPDATE rentals SET status = 'cancelled' WHERE id = $1", [id]);
+    // Revert security deposit credited by this rental if any
+    const depAmt = parseFloat(rental.deposit_amount || 0);
+    if (depAmt > 0 && rental.user_id) {
+      const configRes = await client.query("SELECT value FROM system_settings WHERE key = 'min_security_deposit'");
+      const minDeposit = configRes.rows.length > 0 ? parseFloat(configRes.rows[0].value) : 2000;
+      const userRes = await client.query('SELECT security_deposit_balance FROM users WHERE id = $1', [rental.user_id]);
+      const currentBal = parseFloat(userRes.rows[0]?.security_deposit_balance || 0);
+      const newBal = Math.max(0, currentBal - depAmt);
+      await client.query(
+        'UPDATE users SET security_deposit_balance = $1, security_deposit_paid = $2 WHERE id = $3',
+        [newBal, newBal >= minDeposit, rental.user_id]
+      );
+      await client.query(
+        "INSERT INTO security_deposit_transactions (user_id, amount, type, remarks, date) VALUES ($1, $2, 'refund', $3, CURRENT_TIMESTAMP)",
+        [rental.user_id, -depAmt, `Deposit reverted on cancellation of ${id}`]
+      );
+    }
+
+    // Mark rental as cancelled and clear due_amount
+    await client.query("UPDATE rentals SET status = 'cancelled', due_amount = 0 WHERE id = $1", [id]);
 
     await client.query('COMMIT');
     res.json({ success: true, message: 'Rental request has been cancelled.' });
